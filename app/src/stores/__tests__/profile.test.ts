@@ -12,8 +12,11 @@ import { getSession, hasSession, dropAllSessions } from '../../services/sessions
 import { useNotificationStore } from '../notifications';
 import { useDeleteSelectionStore, eventSelectionKey } from '../deleteSelection';
 
+// The real backend probe runs against these stubbed clients. Their `get`
+// resolves, so the v3 health check passes and the probe agrees with the
+// default backend instead of evicting the session this suite asserts on.
 vi.mock('../../api/store-gates', () => ({
-  createStoreApiClient: vi.fn(() => ({ mock: true })),
+  createStoreApiClient: vi.fn(() => ({ mock: true, get: vi.fn(async () => ({ data: {} })) })),
   resetAuthGates: vi.fn(),
 }));
 
@@ -99,7 +102,7 @@ describe('Profile Store', () => {
 
     expect(id).toBe('profile-1');
     expect(setSecureValue).toHaveBeenCalledWith('password_profile-1', 'secret');
-    expect(createStoreApiClient).toHaveBeenCalledWith('https://example.test', expect.any(Function), 'profile-1');
+    expect(createStoreApiClient).toHaveBeenCalledWith('https://example.test', expect.any(Function), 'profile-1', 'zmapi-v3');
     expect(hasSession(asProfileId('profile-1'))).toBe(true);
 
     const { profiles, currentProfileId } = useProfileStore.getState();

@@ -36,6 +36,10 @@ export function makeProfile(id: string, overrides: Partial<Profile> = {}): Profi
     isDefault: false,
     createdAt: 1,
     timezone: 'UTC',
+    // Fixtures script CakePHP responses (/monitors.json and friends), so pin
+    // the legacy backend. Left unset, a profile starts on DEFAULT_BACKEND (v3)
+    // and the session registry fires a backend probe.
+    backend: 'legacy',
     ...overrides,
   };
 }

@@ -39,6 +39,7 @@ import { Skeleton } from '../ui/skeleton';
 import { VideoOff, ShieldOff } from 'lucide-react';
 import { usePermissions } from '../../hooks/usePermissions';
 import { canViewStream } from '../../lib/permissions/zm-permissions';
+import { V3LiveMonitorPlayer } from './V3LiveMonitorPlayer';
 
 /**
  * Cache of monitors where Go2RTC failed: skip straight to MJPEG until TTL
@@ -190,17 +191,24 @@ export interface LiveMonitorPlayerProps {
 }
 
 /**
- * Keyed on the owning profile, so a player that stays mounted across a profile
- * switch (single-server tiles are keyed by bare monitor id, and the new server
- * can have a monitor with the same id) starts over instead of carrying the old
- * server's error latch, go2rtc failure and frame state. That is what leaving
- * and re-entering the view did by hand (refs #609).
+ * Backend dispatcher: v3 (zm-api) profiles use the WebRTC/HLS player; legacy
+ * profiles keep the ZMS/go2rtc player below. Branching in a thin wrapper keeps
+ * the hook order in each underlying player unconditional.
+ *
+ * Both players are keyed on the owning profile, so a player that stays mounted
+ * across a profile switch (single-server tiles are keyed by bare monitor id,
+ * and the new server can have a monitor with the same id) starts over instead
+ * of carrying the old server's error latch, go2rtc failure and frame state.
+ * That is what leaving and re-entering the view did by hand (refs #609).
  */
 export function LiveMonitorPlayer(props: LiveMonitorPlayerProps) {
-  return <LiveMonitorPlayerForProfile key={props.profile?.id} {...props} />;
+  if (props.profile?.backend === 'zmapi-v3') {
+    return <V3LiveMonitorPlayer key={props.profile.id} {...props} />;
+  }
+  return <LegacyLiveMonitorPlayer key={props.profile?.id} {...props} />;
 }
 
-function LiveMonitorPlayerForProfile({
+function LegacyLiveMonitorPlayer({
   monitor,
   profile,
   profileId,

@@ -167,7 +167,8 @@
     "page_previous": "Pagina precedente",
     "page_next": "Pagina successiva",
     "page_position": "{{page}} / {{pages}}",
-    "zms_probe_failed": "La vista live non parte: il percorso dello stream {{path}} ha risposto {{status}}. Controlla «URL streaming» nel profilo."
+    "zms_probe_failed": "La vista live non parte: il percorso dello stream {{path}} ha risposto {{status}}. Controlla «URL streaming» nel profilo.",
+    "stream_failed": "Stream non disponibile"
   },
   "events": {
     "thumbnail_labels": "Etichette sulle miniature",
@@ -319,7 +320,8 @@
     "linked_events": "Eventi collegati",
     "linked_all": "Tutti",
     "linked_only": "Solo",
-    "linked_hide": "Nascondi"
+    "linked_hide": "Nascondi",
+    "playback_failed": "Riproduzione non disponibile"
   },
   "event_detail": {
     "event_id": "ID evento",

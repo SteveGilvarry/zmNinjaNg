@@ -11,7 +11,7 @@ import { calculateThumbnailDimensions, getMonitorDimensions, EVENT_GRID_CONSTANT
 import { EVENT_CONTEXT } from '../zmninja-ng-constants';
 import type { EventAroundRow } from '../../hooks/useEventsAround';
 import type { ThumbnailFallbackEntry } from './thumbnail-chain';
-import type { Event, ProfileId } from '../../api/types';
+import type { BackendKind, Event, ProfileId } from '../../api/types';
 
 /**
  * "+38s" / "+22m 01s" / "+22m" / "+1h 05m" / "−4m 12s": digits and units, no
@@ -43,6 +43,7 @@ export function offsetLabel(offsetMs: number): string {
 }
 
 export interface RowThumbnailOptions {
+  backend: BackendKind;
   portalUrl: string;
   thumbnailChain: ThumbnailFallbackEntry[];
   token: string | undefined;
@@ -61,7 +62,7 @@ export function buildRowThumbnail(event: Event, opts: RowThumbnailOptions) {
     event.Orientation,
     EVENT_GRID_CONSTANTS.LIST_VIEW_TARGET_SIZE
   );
-  const urls = buildThumbnailChainForEvent(event.MonitorId, [], opts.portalUrl, event.Id, opts.thumbnailChain, {
+  const urls = buildThumbnailChainForEvent(opts.backend, event.MonitorId, [], opts.portalUrl, event.Id, opts.thumbnailChain, {
     token: opts.token,
     width: tw,
     height: th,

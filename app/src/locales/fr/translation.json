@@ -164,6 +164,7 @@
     "group_by_server": "Grouper par serveur",
     "stream_permission_denied": "Ce compte n'a pas la permission de diffusion.",
     "no_monitor_permission": "Ce compte n'a aucune permission sur les moniteurs.",
+    "stream_failed": "Flux indisponible",
     "page_previous": "Page précédente",
     "page_next": "Page suivante",
     "page_position": "{{page}} / {{pages}}",
@@ -281,6 +282,7 @@
     "archive_permission_denied": "Archiver des événements exige la permission Events: Edit.",
     "no_event_permission": "Ce compte n'a aucune permission sur les événements.",
     "event_gone": "Cet évènement n'existe plus sur le serveur",
+    "playback_failed": "Lecture indisponible",
     "around": {
       "title": "Événements à proximité",
       "open": "À proximité",

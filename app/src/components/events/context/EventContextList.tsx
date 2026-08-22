@@ -19,6 +19,7 @@ import { useFreshAccessToken } from '../../../hooks/useFreshAccessToken';
 import { resolveMinStreamingPort } from '../../../lib/monitor/multiport';
 import { cn } from '../../../lib/utils';
 import type { EventAroundRow } from '../../../hooks/useEventsAround';
+import { DEFAULT_BACKEND } from '../../../api/types';
 import type { ProfileId } from '../../../api/types';
 import type { EventContextHistoryState } from '../../../stores/eventContext';
 
@@ -95,6 +96,7 @@ export function EventContextList({ rows, profileId, monitorNames, isLoading, err
       <div className="space-y-1.5 p-2">
         {rows.map(({ event, offsetMs, isAnchor }) => {
           const { urls, aspectRatio } = buildRowThumbnail(event, {
+            backend: profile?.backend ?? DEFAULT_BACKEND,
             portalUrl,
             thumbnailChain: settings.thumbnailFallbackChain,
             token: isFresh ? accessToken ?? undefined : undefined,

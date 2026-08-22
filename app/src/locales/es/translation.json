@@ -164,6 +164,7 @@
     "group_by_server": "Agrupar por servidor",
     "stream_permission_denied": "Esta cuenta no tiene permiso de streaming.",
     "no_monitor_permission": "Esta cuenta no tiene permisos de monitores.",
+    "stream_failed": "Stream no disponible",
     "page_previous": "Página anterior",
     "page_next": "Página siguiente",
     "page_position": "{{page}} / {{pages}}",
@@ -281,6 +282,7 @@
     "archive_permission_denied": "Archivar eventos requiere el permiso Events: Edit.",
     "no_event_permission": "Esta cuenta no tiene permisos de eventos.",
     "event_gone": "Este evento ya no existe en el servidor",
+    "playback_failed": "Reproducción no disponible",
     "around": {
       "title": "Eventos cercanos",
       "open": "Cercanos",

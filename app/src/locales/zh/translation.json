@@ -164,6 +164,7 @@
     "group_by_server": "按服务器分组",
     "stream_permission_denied": "此账户没有视频流权限。",
     "no_monitor_permission": "此账户没有监视器权限。",
+    "stream_failed": "视频流不可用",
     "page_previous": "上一页",
     "page_next": "下一页",
     "page_position": "{{page}} / {{pages}}",
@@ -281,6 +282,7 @@
     "archive_permission_denied": "归档事件需要 Events: Edit 权限。",
     "no_event_permission": "此账户没有事件权限。",
     "event_gone": "此事件在服务器上已不存在",
+    "playback_failed": "无法播放",
     "around": {
       "title": "附近事件",
       "open": "附近",

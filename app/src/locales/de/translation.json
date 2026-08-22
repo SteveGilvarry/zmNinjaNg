@@ -164,6 +164,7 @@
     "group_by_server": "Nach Server gruppieren",
     "stream_permission_denied": "Dieses Konto hat keine Streaming-Berechtigung.",
     "no_monitor_permission": "Dieses Konto hat keine Monitor-Berechtigungen.",
+    "stream_failed": "Stream nicht verfügbar",
     "page_previous": "Vorherige Seite",
     "page_next": "Nächste Seite",
     "page_position": "{{page}} / {{pages}}",
@@ -281,6 +282,7 @@
     "archive_permission_denied": "Zum Archivieren von Ereignissen wird Events: Edit benötigt.",
     "no_event_permission": "Dieses Konto hat keine Ereignis-Berechtigungen.",
     "event_gone": "Dieses Ereignis existiert auf dem Server nicht mehr",
+    "playback_failed": "Wiedergabe nicht verfügbar",
     "around": {
       "title": "Ereignisse in der Nähe",
       "open": "In der Nähe",

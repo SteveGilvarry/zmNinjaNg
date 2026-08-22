@@ -167,7 +167,8 @@
     "page_previous": "صفحه قبل",
     "page_next": "صفحه بعد",
     "page_position": "{{page}} / {{pages}}",
-    "zms_probe_failed": "نمای زنده پخش نمی‌شود: مسیر استریم {{path}} پاسخ {{status}} داد. «آدرس استریم» را در پروفایل بررسی کنید."
+    "zms_probe_failed": "نمای زنده پخش نمی‌شود: مسیر استریم {{path}} پاسخ {{status}} داد. «آدرس استریم» را در پروفایل بررسی کنید.",
+    "stream_failed": "پخش زنده در دسترس نیست"
   },
   "events": {
     "thumbnail_labels": "نمایش برچسب روی تصاویر کوچک",
@@ -319,7 +320,8 @@
     "linked_events": "رویدادهای مرتبط",
     "linked_all": "همه",
     "linked_only": "فقط",
-    "linked_hide": "مخفی"
+    "linked_hide": "مخفی",
+    "playback_failed": "پخش در دسترس نیست"
   },
   "event_detail": {
     "event_id": "شناسه رویداد",

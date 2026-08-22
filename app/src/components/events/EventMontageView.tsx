@@ -45,6 +45,7 @@ import { useDeleteSelectionStore, eventSelectionKey } from '../../stores/deleteS
 import { cn } from '../../lib/utils';
 import type { ScopedEventItem } from './EventListView';
 import { scopedEventKey } from '../../lib/event/scoped-event-key';
+import { DEFAULT_BACKEND } from '../../api/types';
 
 interface EventMontageTileProps {
   event: Event;
@@ -128,7 +129,8 @@ const EventMontageTile = memo(function EventMontageTile({
   );
 
   const eventPortalUrl = getPortalUrlForMonitor(monitorData?.ServerId, effectivePortalUrl, profileId);
-  const thumbnailUrls = buildThumbnailChain(eventPortalUrl, event.Id, ownerSettings.thumbnailFallbackChain, {
+  const eventBackend = ownerProfile?.backend ?? DEFAULT_BACKEND;
+  const thumbnailUrls = buildThumbnailChain(eventBackend, eventPortalUrl, event.Id, ownerSettings.thumbnailFallbackChain, {
     token: effectiveAccessToken,
     width: thumbnailWidth,
     height: thumbnailHeight,

@@ -171,7 +171,8 @@
     "page_previous": "Предыдущая страница",
     "page_next": "Следующая страница",
     "page_position": "{{page}} / {{pages}}",
-    "zms_probe_failed": "Живое видео не воспроизводится: путь потока {{path}} ответил {{status}}. Проверьте «URL потока» в профиле."
+    "zms_probe_failed": "Живое видео не воспроизводится: путь потока {{path}} ответил {{status}}. Проверьте «URL потока» в профиле.",
+    "stream_failed": "Поток недоступен"
   },
   "events": {
     "thumbnail_labels": "Подписи на миниатюрах",
@@ -335,7 +336,8 @@
     "linked_events": "Связанные события",
     "linked_all": "Все",
     "linked_only": "Только",
-    "linked_hide": "Скрыть"
+    "linked_hide": "Скрыть",
+    "playback_failed": "Воспроизведение недоступно"
   },
   "event_detail": {
     "event_id": "ID события",

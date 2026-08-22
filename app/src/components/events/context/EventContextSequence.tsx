@@ -53,6 +53,7 @@ import { EVENT_CONTEXT, STORAGE_KEYS } from '../../../lib/zmninja-ng-constants';
 import { DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE } from '../../../stores/settings';
 import { cn } from '../../../lib/utils';
 import type { EventAroundRow } from '../../../hooks/useEventsAround';
+import { DEFAULT_BACKEND } from '../../../api/types';
 import type { ProfileId } from '../../../api/types';
 
 /** The grid size last picked on this device, if it is one still offered. */
@@ -368,6 +369,7 @@ export function EventContextSequence({ open, onOpenChange, rows, profileId, moni
         >
           {tiles.map(({ event, offsetMs, isAnchor }, i) => {
             const { urls, aspectRatio } = buildRowThumbnail(event, {
+              backend: profile?.backend ?? DEFAULT_BACKEND,
               portalUrl: profile?.portalUrl || '',
               thumbnailChain: settings.thumbnailFallbackChain,
               token: isFresh ? accessToken ?? undefined : undefined,
