@@ -57,10 +57,9 @@ Then('I should see snapshot download initiated', async ({ page }) => {
 
 // Monitor Settings Dialog
 When('I open the monitor settings dialog', async ({ page }) => {
-  const settingsBtn = page.getByTestId('monitor-detail-settings')
-    .or(page.getByRole('button', { name: /settings/i }));
-  await expect(settingsBtn.first()).toBeVisible({ timeout: 10000 });
-  await settingsBtn.first().click();
+  const settingsBtn = page.getByTestId('monitor-detail-settings');
+  await expect(settingsBtn).toBeVisible({ timeout: 10000 });
+  await settingsBtn.click();
 });
 
 Then('I should see the monitor mode dropdown', async ({ page }) => {
@@ -151,3 +150,30 @@ Then('the currently open monitor should show a live MJPEG frame', async ({ page 
   await assertMjpegFrameLoaded(page);
   log.info('E2E: Final monitor MJPEG frame verified', { component: 'e2e' });
 });
+
+When('I maximize the monitor feed', async ({ page }) => {
+  // A touch device in landscape is already fullscreen from the rotation
+  // term (useAutoFullscreen), and then there is no header button to press.
+  const exitButton = page.getByTestId('monitor-detail-exit-fullscreen');
+  if (!(await exitButton.isVisible().catch(() => false))) {
+    await page.getByTestId('monitor-detail-maximize').click();
+  }
+  await expect(exitButton).toBeVisible({ timeout: testConfig.timeouts.transition });
+});
+
+// The feed card sat in a flex item whose min-height defaulted to its content,
+// so in landscape it grew past the screen and the frame lost its bottom. The
+// card has to be the screen for object-fit contain to mean anything.
+Then('the fullscreen feed should fit within the viewport', async ({ page }) => {
+  const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  await expect(page.getByTestId('monitor-player')).toBeVisible();
+  // Polled: the card slides in on navigation, so the first box can be mid-flight.
+  const box = () => page.getByTestId('monitor-player').boundingBox();
+  await expect.poll(async () => { const c = await box(); return c ? c.y + c.height : Infinity; }, { message: 'card bottom' }).toBeLessThanOrEqual(viewport.height + 1);
+  await expect.poll(async () => { const c = await box(); return c ? c.x + c.width : Infinity; }, { message: 'card right' }).toBeLessThanOrEqual(viewport.width + 1);
+  await expect.poll(async () => (await box())?.height ?? 0, { message: 'card height' }).toBeGreaterThan(viewport.height * 0.6);
+  // The exit control floats over the feed rather than sitting in a strip above
+  // it, so the picture starts at the very top of the screen (refs #479).
+  await expect.poll(async () => (await box())?.y ?? Infinity, { message: 'card top' }).toBeLessThanOrEqual(1);
+});
+

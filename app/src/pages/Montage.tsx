@@ -22,16 +22,20 @@ import { RefreshButton } from '../components/common/RefreshButton';
 import { ErrorBanner } from '../components/ui/query-state';
 import { resolveQueryError } from '../lib/query/query-error';
 import { EmptyState } from '../components/ui/empty-state';
-import { filterMonitorsByGroup } from '../lib/monitor/filters';
+import { filterMonitorsByGroup, countMonitorsByProfile } from '../lib/monitor/filters';
 import { allocateStreamBudget } from '../lib/monitor/stream-budget';
+import { useMonitorPaging } from '../hooks/useMonitorPaging';
+import { MonitorPageControls } from '../components/monitors/MonitorPageControls';
 import { useHiddenPause } from '../hooks/useHiddenPause';
 import { useIdleAfter } from '../hooks/useIdleAfter';
 import { useViewportGating } from '../hooks/useViewportGating';
-import { MONTAGE_GRID } from '../lib/zmninja-ng-constants';
+import { MONITOR_PAGING, MONTAGE_GRID } from '../lib/zmninja-ng-constants';
 import { useGroupFilter } from '../hooks/useGroupFilter';
+import { useSkipOfflineMonitors } from '../hooks/useSkipOfflineMonitors';
 import { useMontageGroupState } from '../hooks/useMontageGroupState';
 import { GroupFilterSelect } from '../components/filters/GroupFilterSelect';
 import { cn } from '../lib/utils';
+import { groupByOwningProfile } from '../lib/profile/profile-sections';
 import { useTranslation } from 'react-i18next';
 import { usePinchZoom } from '../hooks/usePinchZoom';
 import { useInsomnia } from '../hooks/useInsomnia';
@@ -120,30 +124,34 @@ export default function Montage() {
   // Raw per-profile monitor counts, independent of any filter/cap below:
   // decides whether a profile's error strip shows (a profile filtered/capped
   // to zero tiles still "has data"), mirroring Monitors.tsx.
-  const monitorCountByProfile = useMemo(() => {
-    const counts = new Map<ProfileId, number>();
-    for (const s of scopedMonitors) {
-      counts.set(s.profileId, (counts.get(s.profileId) ?? 0) + 1);
-    }
-    return counts;
-  }, [scopedMonitors]);
+  const monitorCountByProfile = useMemo(() => countMonitorsByProfile(scopedMonitors), [scopedMonitors]);
+
+  // "Skip offline monitors" (Settings > Live Streaming). Applied before both
+  // the tiles and the kebab list: a monitor with no picture would only open a
+  // stream that never arrives, and listing one the grid refuses to render
+  // would leave its Show toggle doing nothing (refs #527).
+  const keepMonitor = useSkipOfflineMonitors();
+  const streamableMonitors = useMemo(
+    () => scopedMonitors.filter((s) => keepMonitor(s.item)),
+    [scopedMonitors, keepMonitor]
+  );
 
   // The kebab's show-monitors list. Built from the FULL monitor list, never
   // the group-filtered `monitors` below - see the hook for why.
-  const visibilityItems = useMontageVisibilityItems(scopedMonitors, isAllMode);
+  const visibilityItems = useMontageVisibilityItems(streamableMonitors, isAllMode);
 
   const monitors = useMemo((): MontageTileItem[] => {
     if (isAllMode) {
       // Group filter is current-profile-scoped (Monitors.tsx precedent) - All
       // mode skips it until it is extended across servers.
-      return scopedMonitors.map((s) => ({
+      return streamableMonitors.map((s) => ({
         Monitor: s.item.Monitor,
         Monitor_Status: s.item.Monitor_Status,
         profileId: s.profileId,
         profileChip: s.profileName,
       }));
     }
-    let list: MonitorData[] = scopedMonitors.map((s) => ({ Monitor: s.item.Monitor, Monitor_Status: s.item.Monitor_Status }));
+    let list: MonitorData[] = streamableMonitors.map((s) => ({ Monitor: s.item.Monitor, Monitor_Status: s.item.Monitor_Status }));
     // When a group filter is active, show only its monitors. An empty id list
     // means the group resolved to nothing (or groups have not loaded yet), so
     // render none rather than falling back to streaming every monitor.
@@ -153,7 +161,7 @@ export default function Montage() {
         : [];
     }
     return list;
-  }, [isAllMode, scopedMonitors, isFilterActive, filteredMonitorIds]);
+  }, [isAllMode, streamableMonitors, isFilterActive, filteredMonitorIds]);
 
   // tileIdFor degrades to the bare monitor id when the tile has no profileId,
   // which is every tile in single mode - so one expression covers both modes.
@@ -161,6 +169,32 @@ export default function Montage() {
     () => (hiddenSet.size > 0 ? monitors.filter((m) => !hiddenSet.has(tileIdFor(m))) : monitors),
     [monitors, hiddenSet]
   );
+
+  // Edit mode state lifted to page level. Declared here because paging below
+  // turns itself off for it.
+  const [isEditMode, setIsEditMode] = useState(false);
+
+  // Paging (refs #507): the slice happens BEFORE the stream budget below, not
+  // after. A budget spent on the whole list and then paged would give page 1
+  // the twelve tiles it allowed and page 2 the four that were left; paging
+  // first hands each page its own budget, and in single mode - which has no
+  // budget at all - this is the only bound on how many tiles mount.
+  //
+  // Editing shows the WHOLE montage, never a page. Every layout write - a drag,
+  // a resize, apply-columns, fill-width, loading a saved layout - persists the
+  // layout react-grid-layout reports, and rgl only knows the tiles it was
+  // given. Paged, that array holds one page, so any reshape would write a
+  // `workingLayout` missing every other page and silently discard positions the
+  // user arranged (I2). Showing everything while editing keeps those six paths
+  // seeing the whole list, which is what they have always assumed.
+  //
+  // Which page resets when the scope or the group filter changes, since page 4
+  // of the previous list says nothing about this one.
+  const paging = useMonitorPaging({
+    items: visibleMonitors,
+    pageSize: isEditMode ? MONITOR_PAGING.off : settings.monitorsPerPage,
+    resetKey: `${currentProfileId ?? ''}:${groupKey}`,
+  });
 
   // Stream cap (refs #337, Phase 4 Task 1): All mode only - single mode stays
   // unlimited (byte-identical). Without it, N profiles each contributing every
@@ -177,17 +211,17 @@ export default function Montage() {
   // instead of handing the first N to whichever server sorts first; the total
   // is the same, so the overflow count still describes the dropped tiles.
   const maxStreams = settings.allModeMaxStreams;
-  const overflowCount = isAllMode && visibleMonitors.length > maxStreams
-    ? visibleMonitors.length - maxStreams
+  const overflowCount = isAllMode && paging.items.length > maxStreams
+    ? paging.items.length - maxStreams
     : 0;
   // Memoized so the query-input memos below keep their identity across a
   // render that changed nothing about which tiles are on screen.
   const cappedMonitors = useMemo(
     () =>
       overflowCount > 0
-        ? allocateStreamBudget(visibleMonitors, maxStreams, (m) => m.profileId ?? '')
-        : visibleMonitors,
-    [overflowCount, visibleMonitors, maxStreams]
+        ? allocateStreamBudget(paging.items, maxStreams, (m) => m.profileId ?? '')
+        : paging.items,
+    [overflowCount, paging.items, maxStreams]
   );
 
   // Reduced stream tuning (refs #337): another ALL-bucket knob, so it is read
@@ -235,8 +269,6 @@ export default function Montage() {
   const { counts: scopedNewEventCounts, newest: scopedNewestEventAt } =
     useScopedMonitorNewEvents(scopedMonitorRefs);
 
-  // Edit mode state lifted to page level
-  const [isEditMode, setIsEditMode] = useState(false);
   // Edit mode shows the pad whatever the setting says: a drag there reorders
   // tiles rather than scrolling, which is a fact about the mode rather than a
   // preference. The kebab entry writes the remembered setting (refs #365).
@@ -548,18 +580,7 @@ export default function Montage() {
   // refs #337 Phase 4 Task 1 fix round 1); this stays here since it depends
   // on isAllMode/settings the same way visibleErrors above does.
   const groupedSections: MontageGroupedSections | null = isAllMode && settings.monitorsGroupByServer
-    ? Array.from(
-        cappedMonitors.reduce((byProfile, item) => {
-          const key = item.profileId as ProfileId;
-          const existing = byProfile.get(key);
-          if (existing) {
-            existing.items.push(item);
-          } else {
-            byProfile.set(key, { profileName: item.profileChip ?? '', items: [item] });
-          }
-          return byProfile;
-        }, new Map<ProfileId, { profileName: string; items: MontageTileItem[] }>())
-      )
+    ? groupByOwningProfile(cappedMonitors)
     : null;
 
   return (
@@ -650,6 +671,16 @@ export default function Montage() {
                 <Maximize className="h-4 w-4" />
               </Button>
               <NinjiiToolbarButton />
+              {/* Only once there is a second page, so a montage that fits looks
+                  exactly as it did before paging existed (refs #507). */}
+              {paging.isPaged && (
+                <MonitorPageControls
+                  page={paging.page}
+                  pages={paging.pages}
+                  onGoToPage={paging.goToPage}
+                  testIdPrefix="montage"
+                />
+              )}
               <RefreshButton size="sm" className="h-8 sm:h-9" data-testid="montage-refresh-button" />
               <MontageKebabMenu
                 items={visibilityItems}
@@ -711,6 +742,7 @@ export default function Montage() {
           <MontageGridSections
             cappedMonitors={cappedMonitors}
             groupedSections={groupedSections}
+            scopeId={currentProfileId}
             layout={layout}
             gridCols={gridCols}
             isEditMode={isEditMode}

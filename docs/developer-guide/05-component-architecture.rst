@@ -41,7 +41,7 @@ hooks along with ``GridLayoutControls``, ``FullscreenControls``,
 ``MontageKebabMenu``, and ``MontageTileErrorBoundary``. It does not export
 ``getMaxColsForWidth``; that helper lives in ``lib/event/event-utils.ts``.
 
-For the ``app/src/`` tree as a whole, see the File Organization table in
+For the ``app/src/`` tree as a whole, see the File organization table in
 :doc:`index`.
 
 Watching a live camera
@@ -103,10 +103,9 @@ it because downloading a snapshot means reading pixels off the live element:
      }
    };
 
-The ``e.stopPropagation()`` is load-bearing. The picture and its wrapper are a
-click target that navigates to ``/monitors/<id>``, and the download button sits
-inside it. Without stopping the event, downloading a snapshot would also open
-the monitor.
+The picture and its wrapper are a click target that navigates to
+``/monitors/<id>``, and the download button sits inside it. Without
+``e.stopPropagation()``, downloading a snapshot would also open the monitor.
 
 The Events button carries a ``monitor-new-events-badge`` counting events the
 monitor recorded since the user last opened it. The count arrives as the
@@ -130,6 +129,91 @@ newestEventAt, from }`` and returns nothing: it reads the old watermark before
 counted rather than what "seen" becomes after the click. It drops the date param
 entirely for a quiet monitor (``newEventCount`` is 0 or undefined) or a
 never-seeded one (the watermark is ``null``, so the whole history is the new set).
+
+``MonitorInfoPopover`` (``components/monitors/MonitorInfoPopover.tsx``) is the
+info button beside the monitor name on both card layouts and in the
+``MonitorDetail`` header. Each field shows as a labeled row, so the popover
+works on touch, where a hover ``title`` would be invisible. On ZM 1.38 and
+later, which split Function into four capture-pipeline fields, the popover
+lists those four, Decoding among them. ``monitor.Capturing !== undefined``
+tells the two versions apart. On older servers it lists Function instead.
+Resolution and the frame-rate cap follow, and no row is singled out. ``MonitorInfoContent`` is the
+body alone; ``MontageMonitor`` renders it in a ``Popover`` anchored
+(``PopoverAnchor``) to the tile's "..." button and opened from a menu item,
+so the popover appears where the menu just closed. Radix's trigger toggles
+on click, which serves touch and keyboard; a mouse gets hover in addition:
+``pointerenter`` opens, ``pointerleave`` from trigger or content closes after
+``HOVER_CLOSE_DELAY_MS``, and the click that follows a hover-open is
+``preventDefault``-ed so Radix does not toggle it shut again (its handlers
+are composed to skip on ``defaultPrevented``). Every handler stops
+propagation, because the card around it navigates on click (refs #467).
+
+``useMonitorMuted`` (``hooks/useMonitorMuted.ts``) is the other hook both tiles
+share. A Go2RTC tile starts muted so a grid does not open as a cacophony, but
+the hook persists each unmute in the profile, so a group switch, a route
+change, or a relaunch does not put an unmuted monitor back to muted, as
+component state would. The hook is a thin inversion over ``useMonitorFlag``
+(``hooks/useMonitorFlag.ts``), which turns membership in one of the profile's
+monitor-id lists (``unmutedMonitorIds``, ``fullscreenMonitorIds``) into a
+``[value, setValue]`` pair: read through ``getProfileSettings``, written back
+with ``updateProfileSettings``, so the state survives remounts and syncs with
+the rest of the profile. The key is the monitor id within one profile, which
+is why the same id on a second server does not collide. Without a profile id
+the value is false and the setter is a no-op. ``MonitorDetail`` uses the same
+mute hook, but its mute control is the browser's own (``showControls``), so
+``useGo2RTCStream`` listens for ``volumechange`` on the video element and
+reports through ``onMutedChange``. A change that lands on the value the hook
+itself just wrote from the ``muted`` option is skipped, so only the user's
+clicks reach the setting.
+
+``FullscreenExitBar`` (``components/ui/fullscreen-exit-bar.tsx``) is the strip
+along the top of an app-level fullscreen page: subject name and the Exit
+button, shared by ``MonitorDetail`` and ``EventDetail``. The event page goes
+fullscreen the way Monitor Detail does for both players: ``ZmsEventPlayer``
+takes a ``fullscreen`` prop that swaps its 16:9 box for the height the page
+gives it, transport controls kept below, and ``Mp4EventPlayer`` takes
+``fill`` (refs #462).
+
+``useAutoFullscreen`` (``hooks/useAutoFullscreen.ts``) drives fullscreen on
+the two player pages, ``MonitorDetail`` (seeded by the monitor's
+``fullscreenMonitorIds`` entry, the "Open in fullscreen" switch in
+``MonitorAppPreferences``) and ``EventDetail`` (seeded by
+``eventPlaybackFullscreen``, "Open events in fullscreen" in
+``EventsPlaybackSection``). It returns ``[isFullscreen, setFullscreen]``.
+``isFullscreen`` is true when the setting is on, when a touch device is in
+landscape and the ``landscape`` option is true, or when the page's own
+maximize/exit button set a session override through ``setFullscreen``. The
+landscape term makes a rotated phone fill the screen while a desktop window,
+landscape all day, does not. Both pages pass ``landscapeFullscreen`` from the
+current selection's settings as ``landscape`` ("Fullscreen when turned
+sideways" in ``GeneralSection``, default true). With it off, rotation no
+longer turns fullscreen on, and the setting and the session override still
+apply. A rotation still clears the session override whatever ``landscape``
+is, so a maximize done in portrait ends when the device turns.
+``(pointer: coarse)`` is the touch test.
+
+The orientation comes from ``screen.orientation`` where it exists, with the
+``(orientation: landscape)`` media query only as the fallback. iOS evaluates
+that media query against the zoomed visual viewport, so a pinch briefly read
+as portrait and bounced the page out of fullscreen and back.
+
+The hook itself writes no setting; the pages do, and only on enter:
+maximizing writes the monitor into ``fullscreenMonitorIds``, entering
+fullscreen on the event player sets ``eventPlaybackFullscreen``. Exit is
+session-only. Exit is the only way off a fullscreen page, so saving it would
+turn the setting off every time the user leaves; the settings switches are
+the off switches. ``monitorDetailFullscreen`` (Settings > Live Streaming)
+is the every-monitor form and ORs in beside the per-monitor entry. The
+override lasts until the next rotation or until ``resetKey`` (the monitor id)
+changes, since the detail page stays mounted across monitors (refs #462,
+#463).
+
+``useZoomPan`` writes no ``transform`` or ``will-change`` at identity. Either
+one makes the element the containing block for every ``position: fixed``
+descendant. Video.js full-window mode, the CSS fullscreen it uses in place of
+the Fullscreen API (``preferFullWindow``, set on iOS), positions the player
+``fixed``. With a transform in place, that player filled the card instead of
+the viewport (refs #462).
 
 The whole component is wrapped in ``memo``:
 
@@ -225,7 +309,7 @@ This is written as a class:
      }
    }
 
-Catching a render error is the one thing React never gave hooks. A hook runs
+Hooks cannot catch render errors. A hook runs
 *inside* the render that throws, so it cannot observe its own failure;
 ``getDerivedStateFromError`` and ``componentDidCatch`` are lifecycle methods
 that only exist on classes. Every class component in this codebase is an error
@@ -261,16 +345,15 @@ ratio, honoring rotation, and passes a render prop:
 
 ``HoverPreview`` draws the enlarged frame through a **portal**. A portal renders
 a component's DOM output into a different place in the document while leaving
-it exactly where it is in the React tree, so it still receives props and
+it where it is in the React tree, so it still receives props and
 context from its parent. That matters because the preview is drawn from inside
 a grid cell that has ``overflow: hidden`` and its own stacking context. Rendered
 in place it would be clipped to the tile it is trying to escape; rendered
 through a portal into ``document.body`` it floats over the page.
 
-The important part of that snippet is ``renderPreview`` being a function rather
-than an element. ``HoverPreview`` calls it only while the preview is open, so
-``MonitorLivePreview`` mounts on hover and unmounts on leave. That is what makes
-the extra stream safe:
+In that snippet, ``renderPreview`` is a function, not an element. ``HoverPreview`` calls it only while the preview is open, so
+``MonitorLivePreview`` mounts on hover and unmounts on leave, and its stream
+lives exactly as long as it is mounted:
 
 .. code:: tsx
 
@@ -312,8 +395,8 @@ browser starts a second stream. Only the second one has a key anyone can quit.
 Viewing N monitors leaves N orphaned processes running until ZoneMinder's own
 idle timeout reaps them.
 
-The fix is a guard on the URL, not on the render. ``useMonitorStream`` never
-produces a stream URL without a real key:
+The fix is a guard on the URL: ``useMonitorStream`` never produces a stream
+URL without a real key.
 
 .. code:: tsx
 
@@ -352,8 +435,8 @@ sees the latest connkey rather than the one captured when the cleanup was
 created. ``removeAttribute('src')`` rather than ``src = ''`` because an empty
 ``src`` resolves to the page URL on some engines and fires a spurious request.
 
-The ``isConnected`` guard is there because the comment on the dependency array
-is a wish, not a guarantee. React runs the cleanup of an ``[]`` effect against a
+The ``isConnected`` guard is there because the cleanup of an ``[]`` effect can
+run without an unmount, whatever the comment on the dependency array says. React runs the cleanup of an ``[]`` effect against a
 live, still-committed tree in three situations: the StrictMode mount
 double-invoke, revealing a Suspense subtree that was hidden while something else
 in the boundary loaded, and a Fast Refresh update in dev. None of them is an
@@ -373,8 +456,8 @@ Analysis frames on a running stream
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``hooks/useAnalysisFrames.ts`` puts ZoneMinder's analysis image (the motion
-overlay) on a live view. ZoneMinder offers two ways in, and the difference
-decides the design. ``analysis=1`` on the ``nph-zms`` URL is read once when the
+overlay) on a live view. ZoneMinder has two ways to turn the overlay
+on. ``analysis=1`` on the ``nph-zms`` URL is read once when the
 process starts, so changing it means tearing the stream down and building a new
 one. ``CMD_ANALYZE_ON`` and ``CMD_ANALYZE_OFF`` (19 and 20 in ``ZMS_COMMANDS``)
 go to the running process over its command socket, and the frames swap in place
@@ -411,11 +494,11 @@ what it last sent and for which connkey, which is what stops a multipart
 tile, and what lets a fresh connection with the setting off cost no request at
 all.
 
-Two absences are deliberate. Snapshot mode sends nothing, because
+The hook sends nothing in two cases, on purpose. Snapshot mode sends nothing, because
 ``MonitorStream::SingleImage`` in ZoneMinder reads the capture buffer directly
 and never looks at the frame type, so no parameter or command can put an overlay
-on a single image; ``AnalysisFramesToggle`` disables the button there rather than
-letting it do nothing quietly. And a go2rtc stream has no command socket, so the
+on a single image; ``AnalysisFramesToggle`` disables the button there instead of
+leaving a control with no effect. A go2rtc stream has no command socket, so the
 hook only runs on the MJPEG path that ``useMonitorStream`` owns.
 
 Video playback
@@ -498,14 +581,27 @@ on the MP4 / HLS branch. Its props (declared as ``Mp4EventPlayerProps`` at the
 top of the file) are the usual media inputs (``src``, ``type``, ``poster``,
 ``autoplay``, ``muted``, ``aspectRatio``), the marker pair discussed below,
 ``onReady`` and ``onError``, the continuous-playback callbacks
-(``onEnded``, ``playbackRate``, ``onRateChange``, refs #250), and ``eventId``,
-which is what enables Picture-in-Picture survival across navigation.
+(``onEnded``, ``playbackRate``, ``onRateChange``, refs #250), ``onMutedChange``,
+and ``eventId``, which is what enables Picture-in-Picture survival across
+navigation. ``onMutedChange`` fires on video.js ``volumechange`` with
+``player.muted()``; the player only ever sets muted from its prop at
+construction, so every such event is the user's, and ``EventDetail`` writes it
+to the ``eventPlaybackMuted`` setting for the next event to read (refs #463).
+``fill`` switches video.js from ``fluid`` (size by aspect ratio) to ``fill``
+(size by the parent box), which ``EventDetail`` sets for its own page-level
+fullscreen. The page never asks video.js for fullscreen itself: on iPhone
+that is a ``position: fixed`` full-window player, and the pinch-zoom
+container around it, once transformed, becomes that element's containing
+block, so pinch behaved one way or the other depending on the state it
+started from (refs #462). ``onFullscreenChange`` reports the user's own
+fullscreen button from the ``fullscreenchange`` / ``enterFullWindow`` /
+``exitFullWindow`` events, deduplicated; the page follows it in and out and
+records an entry in ``eventPlaybackFullscreen``.
 
 Markers are rendered by ``videojs-markers``: the ``markers`` array maps to the
 alarm and max-score frames on the event timeline, and ``onMarkerClick`` seeks
-to a frame. Getting them onto the player is fussier than it looks, and getting
-it wrong produced a recurring "Failed to update video markers" error on every
-event that had markers.
+to a frame. Calling the plugin the wrong way produces a "Failed to update
+video markers" error on every event that has markers.
 
 The cause is ``this``-binding. ``videojs-markers`` (v1.x) is a Video.js *basic*
 plugin registered with ``videojs.plugin()``, and the first thing its plugin
@@ -562,7 +658,7 @@ video with it. ``reclaimFromPip()`` hands the player and element back when the
 same event is opened again; ``closePip()`` disposes both.
 
 Chapter 3 taught Zustand for state shared across the tree, and PiP is shared
-state, so why Context here? Because what is shared is not data. It is a live
+state, but PiP uses Context because what it shares are element handles: a live
 ``HTMLVideoElement``, a Video.js ``Player`` instance, and the identity of a DOM
 node that only exists because a component rendered it. Zustand stores hold plain
 values that selectors compare and components re-render on; none of that applies
@@ -603,10 +699,17 @@ coordinates, the frame counts the scrubber needs, and three behavior flags:
 ``suspended``, plus ``playbackRate`` / ``onRateChange``, which carry the
 chosen speed across events during continuous playback.
 
-``suspended`` pauses the stream while something covers it, currently the
-full-size viewer in ``EventFrameCarousel``. The effect remembers whether the
-stream was running when suspension began and only sends ``CMD_PLAY`` on release
-if it was, so a stream the user paused stays paused. It depends on ``suspended``
+``suspended`` stops the stream while something covers it: the full-size viewer
+in ``EventFrameCarousel`` or the Nearby panel. It sends ``CMD_QUIT`` rather than
+``CMD_PAUSE``, because a paused zms keeps its MJPEG response open and holds one
+of the browser's few connections to the server; the ``<img>`` keeps showing the
+last frame. The effect remembers whether the stream was running when suspension
+began and, only if it was, restarts it on release with ``restartStream``, on a
+fresh connkey from the frame it reached. A stream the user had paused stays
+stopped, marked dead so the play button starts a new one. A player that mounts
+already suspended, as it does when back from a nearby event lands under the
+open panel, holds its stream URL empty (``deferStart``) and starts its first
+stream on release. It depends on ``suspended``
 alone and reads ``isPlaying`` without depending on it; taking ``isPlaying`` as a
 dependency would re-run the effect on every ordinary play/pause.
 
@@ -615,9 +718,8 @@ forward 5s, end), speed presets (0.25x, 0.5x, 1x, 2x, 4x), a frame-position
 scrubber with alarm-frame markers, and jump buttons for the first alarm frame
 and the max-score frame. Below the player sits a thumbnail for the max-score
 frame, shown only when that frame differs from the alarm frame. The alarm frame
-had a thumbnail here too until ``EventFrameCarousel`` began leading with it
-above the player (refs #272); the quick-jump button still seeks to it, so
-nothing was lost with the picture. Playback position is tracked by polling
+has no thumbnail here because ``EventFrameCarousel`` shows it above the player
+(refs #272); the quick-jump button seeks to it. Playback position is tracked by polling
 ``ZMS_COMMANDS.cmdQuery`` (``lib/zm/zm-constants.ts``) through
 ``getZmsControlUrl`` at the bandwidth-aware ``zmsStatusInterval``; the poll
 shares an ``AbortController`` with its in-flight ``httpGet`` calls so unmount
@@ -686,6 +788,8 @@ holds the Video.js instance from ``Mp4EventPlayer``'s ``onReady`` in a ref typed
 structurally (``paused``/``play``/``pause``) so the page does not import
 ``video.js`` itself, pauses it when the viewer opens, and resumes it on close
 only if it had been playing. The ZMS branches receive the same state through
+``suspended``. The open Nearby panel (``eventContextAnchor`` in the history
+state) pauses and resumes the MP4 player the same way and is ORed into
 ``suspended``.
 
 Player selection in EventDetail
@@ -726,6 +830,9 @@ was detected, event id, start time, relative time, score, delete button.
 Clicking it (or pressing Enter or Space while it is focused) opens
 ``/events/<id>`` with ``state: { from: '/monitors/<monitorId>' }``, so the event
 page's back action returns to the monitor rather than the events list.
+An optional ``openState`` object is spread into that state; the Nearby list
+uses it to hand the opened event the panel's event ids (Flow 25 in
+:doc:`call-flows`).
 
 The primary text line comes from ``parseDetectedObjects(event.Notes)``
 (``src/lib/event/event-detection.ts``). ZoneMinder writes detections into the
@@ -810,12 +917,12 @@ row-level toggle, the floating bar, and the delete hook implement that.
 purpose: opening an event from the queued list does not clear the selection. It
 clears on Cancel, or drops the events a delete actually removed.
 
-Surviving *navigation* is the point; surviving a profile change is not.
+The selection does not survive a profile change.
 ``switchProfile``, ``deleteProfile`` and ``deleteAllProfiles``
 (``stores/profile.ts``) clear the selection, as does ``setProfileDisabled``
 when it disables a profile (re-enabling one leaves the queue alone, since
 nothing goes out of view). ``DeleteBatchBar``
-lives in ``AppLayout`` and never unmounts. Without that, ticking an event on
+lives in ``AppLayout`` and never unmounts. Without that clearing, ticking an event on
 one server and then switching servers left the bar showing its count with
 nothing marked under it, and confirming would have deleted events on a server
 the user was no longer looking at. Those actions clear the whole queue rather
@@ -823,11 +930,13 @@ than filtering out one profile's keys: the profile list just changed under a
 destructive queue, and dropping it is the safe direction.
 
 The entries are *not* raw ZoneMinder event ids. An event id is only unique
-within one server, so while aggregating, ticking event 1234 on profile A also
-ticked event 1234 on profile B and would have deleted both. The store keys on
+within one server. When an aggregate is current (a virtual profile that fans
+out over several profiles, such as "All Servers"), a bare id would make
+ticking event 1234 on profile A also tick event 1234 on profile B, and a
+delete would remove both. The store keys on
 ``eventSelectionKey(profileId, eventId)``, which is ``` `${profileId}:${eventId}` ```
 (refs #337) and mirrors ``monitorCacheKey`` in ``stores/monitors.ts``. With no
-profile in hand it falls back to the bare event id, which is exactly the key
+profile in hand it falls back to the bare event id, which is the key
 single mode used before. ``parseEventSelectionKey`` splits it back apart on the
 first ``':'``, the same convention ``resolveOwnMonitorIds`` uses for the
 composite monitor-filter tokens.
@@ -871,14 +980,11 @@ profile, because a delete has to go to the server the event lives on:
      ...
    }
 
-That grouping is the fix for a crash, not a refactor. The hook used to resolve
-one client up front with ``getCurrentSession()``. While aggregating, the
-current id is an aggregate, which has no session, so
-``getSession`` threw. The call sat inside a ``try``/``finally`` with no
-``catch``, so confirming a bulk delete produced an unhandled rejection: no
-toast, nothing deleted, the selection still there. Each profile's
-``getSession`` call is now wrapped, and a profile that cannot produce a client
-counts its events as failed rather than taking the whole batch down. The
+Grouping lets each batch use its owning profile's session. One client resolved
+up front with ``getCurrentSession()`` would throw when an aggregate is current,
+because an aggregate has no session. Each profile's ``getSession`` call is
+wrapped in its own ``try``/``catch``, and a profile that cannot produce a
+client counts its events as failed rather than taking the whole batch down. The
 Aggregation contract (``AGENTS.project.md``) states the rule directly: never
 ``getCurrentSession`` where an aggregate can be current.
 
@@ -926,7 +1032,7 @@ If any deletion failed, the hook logs via ``log.eventCard`` and toasts
 ``events.delete_failed``; otherwise it toasts ``events.delete_selected_success``,
 pluralized on the count. It never rejects. Deleting is destructive, and a
 rejected promise reaching the bar's ``onClick`` is a failure the user never
-sees, which is what the old All-mode crash looked like.
+sees.
 
 The cache work sits in its own ``try``/``catch`` for a related reason. By the
 time it runs the server has already dropped the events, so a cache error must
@@ -945,9 +1051,8 @@ camera has them, sits a collapsible list of that monitor's newest events. The
 header (title, refresh button, collapse toggle, "All events" link) always
 renders; the body collapses, and the collapsed state is remembered per monitor.
 
-Collapsing does more than hide the rows. The body unmounts and the query behind
-it is disabled, so a collapsed list issues no requests and no background
-refreshes:
+Collapsing unmounts the body and disables the query behind it, so a collapsed
+list issues no requests and no background refreshes:
 
 .. code:: tsx
 
@@ -1003,7 +1108,7 @@ overlap the drag surface, so both of their handlers stop propagation twice:
 stopping only the click would still drag the widget out from under the cursor
 while opening the dialog.
 
-DashboardLayout, and a loop worth knowing about
+DashboardLayout and the store/grid sync loop
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 **Location**: ``src/components/dashboard/DashboardLayout.tsx``
@@ -1064,15 +1169,38 @@ out of ``widget.settings``:
 
 - **MonitorWidget** (``widgets/MonitorWidget.tsx``): live streams for one or
   more monitors, via ``LiveMonitorPlayer`` (wrapped in ``MonitorHoverPreview``).
-  Configuration: ``monitorIds``, ``feedFit``.
+  Configuration: ``monitorIds`` (or ``monitorRefs`` in an aggregate), ``feedFit``.
 - **EventsWidget** (``widgets/EventsWidget.tsx``): a recent-events list.
-  Configuration: ``monitorIds``, ``eventCount``, ``refreshInterval``,
-  ``onlyDetectedObjects``, ``tagIds``.
+  Configuration: ``monitorIds`` (or ``monitorRefs`` in an aggregate),
+  ``eventCount``, ``refreshInterval``, ``onlyDetectedObjects``, ``tagIds``.
 - **HeatmapWidget** (``widgets/HeatmapWidget.tsx``): event frequency by day and
   hour.
 - **TimelineWidget** (``widgets/TimelineWidget.tsx``): event timeline.
 
-Platform gotcha: invisible overlays swallow taps on iOS
+Picking monitors across servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A monitor id only means something on one server, and two servers in an
+aggregate can both have a monitor ``1``. So in an aggregate the Monitor and
+Events widgets store ``settings.monitorRefs``, an array of
+``{ profileId, monitorId }``. A single profile's widgets keep plain
+``monitorIds``.
+
+``WidgetMonitorPicker`` is the checkbox list both ``DashboardConfig`` and
+``WidgetEditDialog`` render. It reads ``useScopedMonitors`` and, in an
+aggregate, puts each server's monitors under that server's name. Its checkbox
+testids carry the profile id in an aggregate so they stay unique.
+
+Widgets saved before this pinned themselves to one server with
+``settings.profileId`` plus bare ``monitorIds``. ``widgetMonitorRefs``
+(``src/lib/monitor/widget-monitor-refs.ts``) turns those into refs when the
+layout, the edit dialog or the deleted-monitor pruning reads them. A widget
+with no stored profile is pinned to the first profile in scope. The dialogs
+save through ``withMonitorRefs``, which writes ``monitorRefs`` and drops the
+old keys. ``EventsWidget`` then queries only the servers that have refs, each
+with its own ids joined as the ``monitorId`` filter.
+
+Invisible overlays block taps on iOS
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``MonitorWidget`` draws a caption strip over the bottom of each stream that
@@ -1081,7 +1209,7 @@ nothing is amiss. On iOS there is no hover: the strip stays at ``opacity-0``,
 and an ``opacity-0`` element still hit-tests. Tapping the monitor hits the
 invisible strip and the tap goes nowhere.
 
-The fix is on the element, not the parent:
+The fix puts ``pointer-events-none`` on the strip itself:
 
 .. code:: tsx
 
@@ -1090,8 +1218,6 @@ The fix is on the element, not the parent:
 Any ``opacity-0`` element sitting over interactive content needs
 ``pointer-events-none``. Add ``group-hover:pointer-events-auto`` back if it must
 accept input once visible. ``EventHeatmap``'s tooltip carries the same pair.
-Invisible is not the same as non-interactive, and only a real iOS device shows
-the difference.
 
 Tuning the aggregate
 --------------------
@@ -1101,15 +1227,17 @@ AllServersPerformanceSection
 
 **Location**: ``src/components/settings/AllServersPerformanceSection.tsx``
 
-Every guardrail that bounds All-mode fan-out is a row here: the montage stream
-cap, the Live Activity watch cap and poll floor, the notification grouping
-window, and the three connection knobs. Settings.tsx renders it only while
-``isAllMode``, above the profile picker, next to
-``AllServersStreamingSection``, because these bound the aggregate rather than
-the server picked below.
+An aggregate sends requests to every server in it. Each setting that limits
+that load is a row here: the montage stream cap, the Live Activity watch cap
+and poll floor, the notification grouping window, and four connection
+settings (stream tuning, pausing hidden streams, viewport gating, and idle
+minutes). ``LiveStreamingSection`` renders it only while
+an aggregate is selected, as a disclosure row under the aggregate's "For
+<name>" divider, in one card with ``AllServersStreamingSection``, because these bound the aggregate rather
+than the profile picked at the top of the page.
 
 Each row's value lives in the current aggregate's settings bucket and its
-default is the constant its consumer used to hardcode, so
+default is the named constant its consumer reads, so
 ``DEFAULT_SETTINGS.allModeMaxStreams`` is ``MONTAGE_GRID.allModeMaxStreams``
 and resetting a row writes that constant back. The editable range comes from
 ``ALL_MODE_PERFORMANCE`` in ``src/lib/zmninja-ng-constants.ts``, and
@@ -1132,8 +1260,9 @@ picked up by the input without any extra wiring.
 
 **Test ids**: ``all-mode-max-streams-input``/``-reset``,
 ``all-mode-max-watched-input``/``-reset``, ``all-mode-poll-floor-input``/``-reset``,
-``all-mode-burst-window-input``/``-reset``, ``all-mode-stream-tuning-select``,
-``all-mode-pause-hidden-switch``, ``all-mode-idle-minutes-input``/``-reset``.
+``all-mode-burst-window-input``/``-reset``, ``all-mode-stream-tuning-select``/``-reset``,
+``all-mode-pause-hidden-switch``, ``all-mode-viewport-gating-switch``,
+``all-mode-idle-minutes-input``/``-reset``.
 
 Hiding monitors
 ---------------
@@ -1184,8 +1313,8 @@ Monitor ids are persisted in four places: ``excludedMonitorIds``, each montage
 group's ``hiddenMonitorIds`` and ``workingLayout``, and dashboard widget
 settings. Deleting a monitor in ZoneMinder removes it from the API but from
 none of those, so it lingers as a ghost. A hidden monitor that no longer exists
-was the worst case: still counted in the hidden total, absent from the list
-that would let you un-hide it, and therefore permanently stuck.
+is the worst case. It still counts in the hidden total but is absent from the
+list that would let you un-hide it, so without pruning it stays stuck.
 
 ``AppLayout`` mounts ``useReconcileDeletedMonitors`` once. It reads the same
 ``monitorsAllIncludingExcluded`` query the section above uses, so it adds no

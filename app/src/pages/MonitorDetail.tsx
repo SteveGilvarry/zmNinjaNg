@@ -14,18 +14,24 @@ import { getZones } from '../api/zones';
 import { getSession, tryGetCurrentSession } from '../services/sessions';
 import type { ApiClient } from '../api/client';
 import { resolveMinStreamingPort } from '../lib/monitor/multiport';
-import { useProfileById } from '../hooks/useCurrentProfile';
+import { useCurrentProfile, useProfileById } from '../hooks/useCurrentProfile';
+import { useMonitorMuted } from '../hooks/useMonitorMuted';
+import { useMonitorFlag } from '../hooks/useMonitorFlag';
+import { MonitorInfoPopover } from '../components/monitors/MonitorInfoPopover';
+import { FullscreenExitButton } from '../components/ui/fullscreen-exit-button';
+import { useAutoFullscreen } from '../hooks/useAutoFullscreen';
 import { useAuthSlice } from '../stores/auth';
 import type { ProfileId } from '../api/types';
 import { useSettingsStore } from '../stores/settings';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
-import { ArrowLeft, Settings, Maximize2, Minimize2, AlertTriangle, Download, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Layers, Video, Eye, Disc } from 'lucide-react';
-import { useState, useRef, useMemo, useCallback } from 'react';
+import { ArrowLeft, Settings, Maximize2, AlertTriangle, Download, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Layers } from 'lucide-react';
+import { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { cn } from '../lib/utils';
 import { toast } from 'sonner';
 import { downloadSnapshotFromElement } from '../services/download';
 import { useTranslation } from 'react-i18next';
+import { useTvMode } from '../hooks/useTvMode';
 import { useInsomnia } from '../hooks/useInsomnia';
 import { PTZControls } from '../components/monitors/PTZControls';
 import { LiveMonitorPlayer } from '../components/monitors/LiveMonitorPlayer';
@@ -34,7 +40,6 @@ import { ZoneOverlay } from '../components/monitors/ZoneOverlay';
 import { ZoneLegend } from '../components/monitors/ZoneLegend';
 import { log, LogLevel } from '../lib/logger';
 import { getOrientedResolution, parseMonitorRotation } from '../lib/monitor/monitor-rotation';
-import { isZmVersionAtLeast } from '../lib/zm/zm-version';
 import { getMonitorRunState, monitorDotColor } from '../lib/monitor/monitor-status';
 import { useZoomPan } from '../hooks/useZoomPan';
 import { useScrollPad } from '../hooks/useScrollPad';
@@ -92,7 +97,6 @@ export default function MonitorDetail() {
   const [showSettingsDialog, setShowSettingsDialog] = useState(false);
   const [showZones, setShowZones] = useState(false);
   const [protocol, setProtocol] = useState('MJPEG');
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const mediaRef = useRef<HTMLImageElement | HTMLVideoElement>(null);
 
   // Navigation state
@@ -107,6 +111,16 @@ export default function MonitorDetail() {
   // unknown profile, so the existing error state below covers both cases
   // without new branching (refs #337).
   const { profile: ownerProfile, settings } = useProfileById(routeProfileId);
+  // Open-in-fullscreen and keep-awake are selection-scoped: they follow the
+  // current selection, not the monitor's server (refs #536).
+  const { settings: selectionSettings } = useCurrentProfile();
+  const [isMuted, setMuted] = useMonitorMuted(ownerProfile?.id, id ?? '');
+  const [openFullscreen] = useMonitorFlag(ownerProfile?.id, id ?? '', 'fullscreenMonitorIds');
+  const [isFullscreen, setFullscreen] = useAutoFullscreen({
+    startFullscreen: selectionSettings.monitorDetailFullscreen || openFullscreen,
+    resetKey: id,
+    landscape: selectionSettings.landscapeFullscreen,
+  });
   // One value for the picture and the zone overlay on top of it: the overlay
   // has to be letterboxed or cropped exactly as the feed is, or the zones sit
   // at a different scale than what they outline.
@@ -116,7 +130,7 @@ export default function MonitorDetail() {
   const dataEnabled = !!id && !!ownerProfile;
 
   // Keep screen awake when Insomnia is enabled
-  useInsomnia({ enabled: settings.insomnia });
+  useInsomnia({ enabled: selectionSettings.insomnia });
 
   // Fetch monitor data
   const { data: monitor, isLoading, error, refetch } = useQuery({
@@ -140,19 +154,31 @@ export default function MonitorDetail() {
   });
 
   // Custom hooks for extracted logic
-  const { isSliding, enabledMonitors, hasPrev, hasNext, onSwipeLeft, onSwipeRight } = useMonitorNavigation({
+  const { isSliding, enabledMonitors, hasPrev, hasNext, onSwipeLeft, onSwipeRight, wrapNotice } = useMonitorNavigation({
     currentMonitorId: id,
     cycleSeconds: settings.monitorDetailCycleSeconds,
     profileId: routeProfileId,
   });
 
   // Pinch-to-zoom and pan (zooms around focal point, pan when zoomed, swipe when not)
+  // Swiping also claims the left/right arrow keys at 1x, which TV mode needs
+  // for d-pad focus movement, so TV steps with the prev/next buttons instead.
+  const { isTvMode } = useTvMode();
   const zoomPan = useZoomPan({
-    maxScale: 4,
-    swipeEnabled: !!enabledMonitors && enabledMonitors.length > 1,
+    swipeEnabled: !isTvMode && !!enabledMonitors && enabledMonitors.length > 1,
     onSwipeLeft,
     onSwipeRight,
   });
+
+  // Zoom belongs to the picture the user zoomed into, not to the page. Stepping
+  // to another monitor keeps this component mounted (the route element is not
+  // keyed on the id), so without this the next monitor arrived still magnified
+  // and panned to the previous one's framing (refs #382). Covers every path
+  // that changes the id in place: keyboard jump, prev/next, swipe, auto-cycle.
+  const resetZoom = zoomPan.reset;
+  useEffect(() => {
+    resetZoom();
+  }, [id, resetZoom]);
 
   // Remembered per profile: the video owns every drag that lands on it, so a
   // tablet wants the pad for good rather than once per visit.
@@ -193,7 +219,6 @@ export default function MonitorDetail() {
 
   // ZM version for feature detection
   const zmVersion = useAuthSlice(ownerProfile?.id ?? null).version;
-  const is138Plus = isZmVersionAtLeast(zmVersion, '1.38.0');
 
   // Whether the settings dialog offers an editor at all. Unknown permissions
   // stay optimistic: System='None' with Monitors='Edit' is a legal account, so
@@ -241,10 +266,15 @@ export default function MonitorDetail() {
     [monitor?.Monitor.Height, monitor?.Monitor.Orientation, monitor?.Monitor.Width]
   );
 
+  // Maximizing changes this session only. It used to write
+  // `fullscreenMonitorIds`, which made every monitor ever maximized open
+  // fullscreen forever, with the settings dialog as the only way out (#476).
+  // The dialog's "Open in fullscreen" and the global live-view setting are
+  // the persistent form; the button beside them does not need to be one.
   const handleToggleFullscreen = useCallback(() => {
-    setIsFullscreen((prev) => !prev);
+    setFullscreen(!isFullscreen);
     zoomPan.reset();
-  }, [zoomPan]);
+  }, [zoomPan, isFullscreen, setFullscreen]);
 
   // Settings handlers - write to the OWNING profile's settings bucket, not
   // whichever profile is globally current (refs #337).
@@ -334,17 +364,7 @@ export default function MonitorDetail() {
                 )}
               />
               <h1 className="text-sm sm:text-base font-semibold" data-testid="monitor-detail-name">{monitor.Monitor.Name}</h1>
-            </div>
-            <div className="flex items-center gap-2 text-[10px] sm:text-xs text-muted-foreground ml-3">
-              {is138Plus ? (
-                <>
-                  <span className="flex items-center gap-0.5" title={t('monitors.capturing')}><Video className="h-2.5 w-2.5" />Cap: {monitor.Monitor.Capturing}</span>
-                  <span className="flex items-center gap-0.5" title={t('monitors.analysing')}><Eye className="h-2.5 w-2.5" />Anl: {monitor.Monitor.Analysing}</span>
-                  <span className="flex items-center gap-0.5" title={t('monitors.recording')}><Disc className="h-2.5 w-2.5" />Rec: {monitor.Monitor.Recording}</span>
-                </>
-              ) : (
-                <span className="flex items-center gap-0.5" title={t('monitors.function')}><Video className="h-2.5 w-2.5" />{monitor.Monitor.Function}</span>
-              )}
+              <MonitorInfoPopover monitor={monitor.Monitor} className="h-6 w-6 flex items-center justify-center" iconClassName="h-4 w-4" />
             </div>
           </div>
           <Button
@@ -399,36 +419,21 @@ export default function MonitorDetail() {
       </div>
       )}
 
-      {/* Fullscreen exit bar */}
+      {/* Fullscreen exit control, floating over the feed */}
       {isFullscreen && (
-        <div
-          className="fixed top-0 left-0 right-0 z-50 bg-black/50 backdrop-blur-sm pl-[var(--sai-left,env(safe-area-inset-left))] pr-[var(--sai-right,env(safe-area-inset-right))] pt-[var(--sai-top,env(safe-area-inset-top))]"
-          data-testid="monitor-detail-fullscreen-toolbar"
-        >
-          <div className="h-[var(--fullscreen-toolbar-h)] flex items-center justify-between px-3">
-            <span className="text-white/70 font-medium text-xs truncate min-w-0" title={monitor.Monitor.Name}>
-              {monitor.Monitor.Name}
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="bg-red-600/80 hover:bg-red-600 text-white h-7 px-2 text-xs"
-              onClick={handleToggleFullscreen}
-              aria-label={t('monitor_detail.exit_fullscreen')}
-              data-testid="monitor-detail-exit-fullscreen"
-            >
-              <Minimize2 className="h-3.5 w-3.5 mr-1" />
-              {t('monitor_detail.exit_fullscreen')}
-            </Button>
-          </div>
-        </div>
+        <FullscreenExitButton title={monitor.Monitor.Name} onExit={handleToggleFullscreen} testIdPrefix="monitor-detail" />
       )}
 
       {/* Main Content */}
       <div className={cn(
+        // min-h-0: a flex item's default min-height is its content, and the
+        // feed's percentage height resolves to the image's natural aspect at
+        // full width while that is measured. In landscape that is taller than
+        // the screen, so the item grew past it and the frame lost its bottom.
+        // With the floor removed the card is the screen and contain applies.
         'flex-1 flex flex-col items-center justify-center',
         isFullscreen
-          ? 'pt-[calc(var(--fullscreen-toolbar-h)+var(--sai-top,env(safe-area-inset-top)))] pb-[var(--sai-bottom,env(safe-area-inset-bottom))] pl-[var(--sai-left,env(safe-area-inset-left))] pr-[var(--sai-right,env(safe-area-inset-right))]'
+          ? 'min-h-0 overflow-hidden pt-[var(--sai-top,env(safe-area-inset-top))] pb-[var(--sai-bottom,env(safe-area-inset-bottom))] pl-[var(--sai-left,env(safe-area-inset-left))] pr-[var(--sai-right,env(safe-area-inset-right))]'
           : 'p-2 sm:p-3 md:p-4 bg-muted/10'
       )}>
         <Card
@@ -460,6 +465,11 @@ export default function MonitorDetail() {
               onProtocolChange={setProtocol}
               forceViewMode="streaming"
               bypassGo2rtcFailureCache
+              muted={isMuted}
+              onMutedChange={setMuted}
+              // Zooming asks ZM for the full-size frame; resetting hands the
+              // saving back. Both re-open the stream (refs #478).
+              fullResolution={zoomPan.isZoomed}
             />
             <ZoneOverlay
               zones={zones}
@@ -478,10 +488,21 @@ export default function MonitorDetail() {
             positionClassName={cn(
               'left-2',
               isFullscreen
-                ? 'top-[calc(2.75rem+var(--sai-top,env(safe-area-inset-top)))]'
+                ? 'top-[calc(0.5rem+var(--sai-top,env(safe-area-inset-top)))]'
                 : 'top-2'
             )}
           />
+          {/* Stays mounted so screen readers announce the pill when it appears. */}
+          <div role="status" className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+            {wrapNotice && (
+              <span
+                data-testid="monitor-wrap-notice"
+                className="px-4 py-2 rounded-full bg-black/50 backdrop-blur-sm text-white text-sm font-medium animate-in fade-in duration-200"
+              >
+                {t('monitor_detail.wrapped_around')}
+              </span>
+            )}
+          </div>
           {settings.showProtocolLabel && (
             <span className="absolute bottom-2 right-2 z-10 text-[10px] px-1.5 py-0.5 rounded bg-black/50 text-white/90 font-medium pointer-events-none">
               {protocol}

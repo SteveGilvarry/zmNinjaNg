@@ -13,6 +13,12 @@ Feature: Monitor Detail Page
     Then I should see the monitor player
     And I should see a video player element
 
+  @web
+  Scenario: Fullscreen feed fits a landscape phone screen
+    Given the viewport is landscape phone size
+    When I maximize the monitor feed
+    Then the fullscreen feed should fit within the viewport
+
   @all
   Scenario: Snapshot button downloads an image
     Then I should see the monitor player
@@ -40,6 +46,7 @@ Feature: Monitor Detail Page
     Given the current monitor supports PTZ
     Then I should see the PTZ control panel
     And I should see directional arrows
+    And I should see camera power controls according to PTZ capabilities
     When I click the PTZ pan right button
     Then the PTZ command should be sent
     When I click the PTZ stop button
@@ -52,6 +59,20 @@ Feature: Monitor Detail Page
     Then the monitor should change to next in list
     When I click the previous monitor button if visible
     Then the monitor should change to previous in list
+
+  @all
+  Scenario: Stepping wraps around at either end of the monitor list
+    When I step forward past the last monitor
+    Then I should see the wrapped around notice
+    When I step back from the first monitor
+    Then I should see the wrapped around notice after stepping back
+
+  @web
+  Scenario: Arrow keys step between monitors when not zoomed
+    When I press the "ArrowRight" key on the monitor view
+    Then the monitor should have changed
+    When I press the "ArrowLeft" key on the monitor view
+    Then the monitor should have changed
 
   @all
   Scenario: Switching monitor updates the live stream, not just the name
@@ -90,6 +111,15 @@ Feature: Monitor Detail Page
     Then I should see the monitor player
     When I scroll the wheel up over the monitor view
     Then the pan controls should be visible
+
+  @web
+  Scenario: Zoom resets when stepping to another monitor
+    Then I should see the monitor player
+    When I zoom into the monitor view
+    Then the pan controls should be visible
+    When I click the next monitor button if visible
+    Then the monitor should change to next in list
+    And the monitor view should be back at fit
 
   @web
   Scenario: Keyboard and mouse pan the zoomed view

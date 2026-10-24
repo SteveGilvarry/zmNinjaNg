@@ -271,6 +271,49 @@ describe('useStreamLifecycle', () => {
     });
   });
 
+  describe('zms control reply', () => {
+    // ZM answers CMD_QUIT with 200 and puts the fault in the body. The reply
+    // "Socket ... does not exist ... either zms did not run, or zms exited
+    // early" is the server saying nothing was streaming behind that connkey -
+    // the one signal that separates a client-side queueing problem from a
+    // server that never started zms. It used to be discarded (refs #507).
+    it('logs the server message when zms rejects the quit', async () => {
+      const mediaRef = makeMediaRef();
+      mockHttpGet.mockResolvedValue({
+        data: {
+          message:
+            'Socket /run/zm/zms-058463s.sock does not exist. This file is created by zms',
+        },
+      });
+
+      const { result } = renderHook(() =>
+        useStreamLifecycle({ ...baseOptions, mediaRef }),
+      );
+      await waitFor(() => {
+        expect(result.current.connKey).not.toBe(0);
+      });
+      mockLogFn.mockClear();
+
+      // killPrevious quits the old connkey, which is the path that carries the
+      // server's reply. Fire-and-forget, so it lands a few microtasks later.
+      act(() => {
+        result.current.forceRegenerate({ killPrevious: true });
+      });
+
+      let warning: unknown[] | undefined;
+      await waitFor(() => {
+        warning = mockLogFn.mock.calls.find(([message]) =>
+          String(message).includes('zms rejected CMD_QUIT'),
+        );
+        expect(warning).toBeDefined();
+      });
+      expect(warning?.[0]).toContain('does not exist');
+      expect(warning?.[1]).toBe('WARN');
+      // The control URL carries the access token and must never be logged.
+      expect(JSON.stringify(mockLogFn.mock.calls)).not.toContain('token');
+    });
+  });
+
   describe('releaseConnection', () => {
     it('sends CMD_QUIT for the current connkey and clears the stored key', async () => {
       const mediaRef = makeMediaRef();
@@ -910,6 +953,38 @@ describe('useStreamLifecycle', () => {
         expect(quitCountFor(streamingKey)).toBe(1);
       });
       expect(mockHttpGet).toHaveBeenCalledTimes(1);
+    });
+
+    // A running nph-zms keeps sending the size it was started at, so a scale
+    // change is a different stream, not a different frame. Zooming in asks for
+    // the full-size one; without a fresh key the old process stays open on the
+    // server and the <img> reconnects to the small picture (refs #478).
+    it('quits and re-opens the stream when the requested scale changes', async () => {
+      const mediaRef = makeMediaRef();
+      const { result, rerender } = renderHook(
+        ({ scale }: { scale: number }) =>
+          useStreamLifecycle({ ...baseOptions, mediaRef, scale }),
+        { initialProps: { scale: 50 } },
+      );
+
+      await waitFor(() => {
+        expect(result.current.connKey).not.toBe(0);
+      });
+      const halfSizeKey = result.current.connKey;
+      mockHttpGet.mockClear();
+
+      rerender({ scale: 100 });
+
+      await waitFor(() => {
+        expect(quitCountFor(halfSizeKey)).toBe(1);
+      });
+      expect(result.current.connKey).not.toBe(halfSizeKey);
+      // The quit says why, so a log from a zoomed session is readable.
+      expect(mockLogFn).toHaveBeenCalledWith(
+        expect.stringContaining('CMD_QUIT on scale'),
+        expect.anything(),
+        expect.objectContaining({ connkey: halfSizeKey }),
+      );
     });
 
     it('quits a multi-port stream on the port it was opened on', async () => {

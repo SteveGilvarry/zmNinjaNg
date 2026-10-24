@@ -1,7 +1,38 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createContext, useContext } from 'react';
+import type { ReactNode } from 'react';
 import Logs from '../Logs';
+import { seedProfiles, resetProfileFixture, asProfileId } from '../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../tests/fake-store-gates';
+import { useSettingsStore } from '../../stores/settings';
+
+vi.mock('../../api/store-gates', () => import('../../tests/fake-store-gates'));
+vi.mock('../../lib/security/secureStorage', () => import('../../tests/fake-secure-storage'));
+
+// Real Radix Select needs pointer capture jsdom doesn't implement; mock it to
+// plain buttons like Logs.allmode.test.tsx and Settings.test.tsx do, so the
+// level picker is directly clickable.
+const SelectContext = createContext<{ onValueChange?: (value: string) => void }>({});
+vi.mock('../../components/ui/select', () => ({
+  Select: ({ children, onValueChange }: { children: ReactNode; onValueChange?: (value: string) => void }) => (
+    <SelectContext.Provider value={{ onValueChange }}>{children}</SelectContext.Provider>
+  ),
+  SelectTrigger: ({ children, ...props }: { children: ReactNode }) => (
+    <button type="button" {...props}>{children}</button>
+  ),
+  SelectValue: ({ placeholder }: { placeholder: string }) => <span>{placeholder}</span>,
+  SelectContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SelectItem: ({ children, value, ...props }: { children: ReactNode; value: string }) => {
+    const ctx = useContext(SelectContext);
+    return (
+      <button type="button" {...props} onClick={() => ctx.onValueChange?.(value)}>
+        {children}
+      </button>
+    );
+  },
+}));
 
 const clearLogs = vi.fn();
 const logs = [
@@ -40,12 +71,16 @@ vi.mock('../../lib/logger', () => ({
     getLevel: () => 1,
     setLevel: vi.fn(),
   },
-  log: { server: vi.fn() },
+  // A Proxy rather than a fixed set of names: seeding the real profile/auth
+  // stores now exercises whichever component logger they call
+  // (log.profileService, log.auth, ...), not just the log.server this page uses.
+  log: new Proxy({}, { get: () => vi.fn() }),
   LogLevel: {
     DEBUG: 1,
     INFO: 2,
     WARN: 3,
     ERROR: 4,
+    NONE: 5,
   },
 }));
 
@@ -98,41 +133,6 @@ vi.mock('../../components/NotificationBadge', () => ({
   NotificationBadge: () => null,
 }));
 
-vi.mock('../../hooks/useCurrentProfile', () => ({
-  useCurrentProfile: () => ({
-    currentProfile: { id: 'profile-1', name: 'Test Profile', apiUrl: 'https://api.test' },
-    settings: { logLevel: 1 },
-    hasProfile: true,
-  }),
-  useProfileById: () => ({ profile: null, settings: { logLevel: 1 } }),
-}));
-
-vi.mock('../../hooks/useProfileScope', () => ({
-  useProfileScope: () => null,
-}));
-
-vi.mock('../../services/sessions', () => ({
-  getSession: vi.fn(() => ({ client: {} })),
-}));
-
-vi.mock('../../stores/settings', () => ({
-  DEFAULT_SETTINGS: {
-    viewMode: 'snapshot',
-    displayMode: 'normal',
-    theme: 'light',
-    logLevel: 1,
-  },
-  useSettingsStore: vi.fn((selector: any) => {
-    if (typeof selector === 'function') {
-      return selector({
-        profileSettings: {},
-        updateProfileSettings: vi.fn(),
-      });
-    }
-    return vi.fn();
-  }),
-}));
-
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => key,
@@ -152,6 +152,15 @@ vi.mock('../../lib/log-file', () => ({
 }));
 
 describe('Logs Page', () => {
+  beforeEach(() => {
+    seedProfiles(['profile-1']);
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
+  });
+
   it('renders log entries and clears logs', async () => {
     const user = userEvent.setup();
     render(<Logs />);
@@ -183,5 +192,18 @@ describe('Logs Page', () => {
     const entry = await screen.findByText(/Starting capture/);
     expect(entry.textContent).not.toContain('S3cret');
     expect(entry.textContent).toContain('cam.lan');
+  });
+
+  it('keeps the toolbar level control, which clears overrides, and has no log settings strip (refs #536)', () => {
+    useSettingsStore.getState().updateProfileSettings(asProfileId('profile-1'), { componentLogLevels: { Auth: 1 } });
+    render(<Logs />);
+
+    expect(screen.queryByTestId('logs-log-settings')).toBeNull();
+    expect(screen.queryByTestId('settings-log-redaction-switch')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('log-level-option-ERROR'));
+    const stored = useSettingsStore.getState().getProfileSettings(asProfileId('profile-1'));
+    expect(stored.logLevel).toBe(4);
+    expect(stored.componentLogLevels).toEqual({});
   });
 });

@@ -13,6 +13,12 @@ import { useTimelineData, type UseTimelineDataOptions } from '../useTimelineData
 import { getEvents } from '../../api/events';
 import { getMonitors } from '../../api/monitors';
 import { TIMELINE } from '../../lib/zmninja-ng-constants';
+import { seedProfiles, resetProfileFixture } from '../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../tests/fake-store-gates';
+import { useNotificationStore } from '../../stores/notifications';
+
+vi.mock('../../api/store-gates', () => import('../../tests/fake-store-gates'));
+vi.mock('../../lib/security/secureStorage', () => import('../../tests/fake-secure-storage'));
 
 vi.mock('../../api/events', () => ({
   getEvents: vi.fn(),
@@ -20,83 +26,6 @@ vi.mock('../../api/events', () => ({
 
 vi.mock('../../api/monitors', () => ({
   getMonitors: vi.fn(),
-}));
-
-vi.mock('../../services/sessions', () => ({
-  getCurrentSession: vi.fn(() => ({ client: {} })),
-}));
-
-vi.mock('../../lib/logger', () => ({
-  log: {
-    timeline: vi.fn(),
-  },
-  LogLevel: {
-    DEBUG: 'DEBUG',
-    INFO: 'INFO',
-    WARN: 'WARN',
-    ERROR: 'ERROR',
-  },
-}));
-
-vi.mock('../../stores/profile', () => {
-  const state = { currentProfileId: 'profile-1', profiles: [] };
-  return {
-    useProfileStore: Object.assign(
-      (selector: (s: typeof state) => unknown) => selector(state),
-      { getState: () => state },
-    ),
-  };
-});
-
-vi.mock('../useBandwidthSettings', () => ({
-  useBandwidthSettings: () => ({ timelineHeatmapInterval: 30000 }),
-}));
-
-// Manual notification store mock: callable as a hook with a selector, plus
-// getState/subscribe used imperatively by the hook under test.
-const notificationStore = vi.hoisted(() => {
-  interface MockNotificationEvent {
-    EventId: number;
-    MonitorId: number;
-    MonitorName?: string;
-    Cause?: string;
-    Notes?: string;
-    receivedAt: number;
-  }
-  interface MockState {
-    profileEvents: Record<string, MockNotificationEvent[]>;
-    getProfileSettings: (profileId: string) => { enabled: boolean };
-  }
-  const listeners = new Set<(state: MockState) => void>();
-  const state: MockState = {
-    profileEvents: {},
-    getProfileSettings: () => ({ enabled: true }),
-  };
-  return {
-    state,
-    listeners,
-    emit() {
-      for (const listener of listeners) listener(state);
-    },
-    reset() {
-      state.profileEvents = {};
-      state.getProfileSettings = () => ({ enabled: true });
-      listeners.clear();
-    },
-  };
-});
-
-vi.mock('../../stores/notifications', () => ({
-  useNotificationStore: Object.assign(
-    (selector: (s: unknown) => unknown) => selector(notificationStore.state),
-    {
-      getState: () => notificationStore.state,
-      subscribe: (listener: (s: unknown) => void) => {
-        notificationStore.listeners.add(listener);
-        return () => notificationStore.listeners.delete(listener);
-      },
-    },
-  ),
 }));
 
 const apiEvent = {
@@ -133,25 +62,37 @@ function createWrapper(queryClient?: QueryClient) {
 }
 
 function emitLiveEvent(eventId: number, receivedAt: number) {
-  notificationStore.state.profileEvents['profile-1'] = [
-    { EventId: eventId, MonitorId: 5, MonitorName: 'Door', Cause: 'Motion', Notes: 'person', receivedAt },
-    ...(notificationStore.state.profileEvents['profile-1'] ?? []),
-  ];
   act(() => {
-    notificationStore.emit();
+    useNotificationStore.setState((state) => ({
+      profileEvents: {
+        ...state.profileEvents,
+        'profile-1': [
+          { EventId: eventId, MonitorId: 5, MonitorName: 'Door', Cause: 'Motion', Notes: 'person', receivedAt } as never,
+          ...(state.profileEvents['profile-1'] ?? []),
+        ],
+      },
+    }));
   });
 }
 
 describe('useTimelineData', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    notificationStore.reset();
+    useNotificationStore.setState({ profileEvents: {}, profileSettings: {}, connections: {} });
+    seedProfiles(['profile-1'], { current: 'profile-1' });
+    // The live-injection effect gates on the profile's own notifications
+    // being enabled (DEFAULT_SETTINGS.enabled is false) - flip it on through
+    // the real action, the way a user's settings would.
+    useNotificationStore.getState().updateProfileSettings('profile-1', { enabled: true });
     vi.mocked(getMonitors).mockResolvedValue({ monitors: [] } as never);
     vi.mocked(getEvents).mockResolvedValue({ events: [] } as never);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    resetProfileFixture();
+    resetFakeStoreGates();
+    useNotificationStore.setState({ profileEvents: {}, profileSettings: {}, connections: {} });
   });
 
   it('transforms API events into timeline events', async () => {
@@ -171,6 +112,23 @@ describe('useTimelineData', () => {
     expect(ev.alarmRatio).toBeCloseTo(0.1);
     expect(result.current.eventIds).toEqual(['42']);
     expect(result.current.rawEventMap.get('42')).toBe(apiEvent);
+  });
+
+  it('keeps the current events while a moved date window fetches (refs #556)', async () => {
+    vi.mocked(getEvents)
+      .mockResolvedValueOnce({ events: [apiEvent] } as never)
+      .mockImplementationOnce(() => new Promise(() => {}));
+
+    const { result, rerender } = renderHook(
+      ({ end }) => useTimelineData({ ...defaultOptions, endDate: end }),
+      { wrapper: createWrapper(), initialProps: { end: '2026-06-10T10:00' } },
+    );
+    await waitFor(() => expect(result.current.allTimelineEvents).toHaveLength(1));
+
+    rerender({ end: '2026-06-10T10:01' });
+    await waitFor(() => expect(vi.mocked(getEvents)).toHaveBeenCalledTimes(2));
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.eventIds).toEqual(['42']);
   });
 
   it('injects a synthetic event on a live notification and dedups repeats', async () => {

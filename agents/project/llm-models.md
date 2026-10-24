@@ -74,12 +74,86 @@ after any prompt or provider change and put both scores in the PR.
   unreachable without a real tool result (4ee2bbbf), failure paths append
   a correct-and-retry guard instead of echoing raw errors (0a720c01).
 - Small models copy phrases perfectly but fail direct field-filling: time
-  windows use copy-interpret-compute (model copies the phrase verbatim, a
-  constrained interpreter call maps it to fields, code does arithmetic);
-  measured direct fills scored 27/36 (qwen) and 15/36 (llama), refs #265.
+  windows used copy-interpret-compute (refs #265; direct fills then scored
+  27/36 qwen, 15/36 llama). SUPERSEDED for time (refs #444): copying itself
+  proved the fragile step ("same day, last week" copied as "last week"),
+  and the rebuilt interrogation - whole question in, a windows ARRAY of
+  meaning-first branch shapes out, rolling branch offered only when the
+  question shows a rolling marker, code resolving every window - scores
+  124/124 across every time class on qwen3:8b, comparisons included. The
+  copy pattern still holds where it never broke (place words). On-device
+  backends run the same path but are UNMEASURED there (array-of-anyOf
+  schemas untested on Apple FM / Gemini Nano): run the settings time eval
+  on-device before trusting those numbers.
 - Prompt classification teaches dimensions (intent by subject), never
   instance lists; instance-based triage misclassified every combination
   outside its examples, four times.
+- A name enum cannot express abstention: asked which monitor a place means,
+  qwen3:8b substituted the nearest listed name for a place the list lacks
+  (12/16) under three prompt wordings and both enum orders. What worked
+  (refs #427, temp 0, 2026-09): copy the place words first, then answer
+  `covered` as its own boolean, then the names, with the no-coverage verdict
+  derived in code from place+covered (21/24; time words the model copies
+  into `place` are stripped in code via `scanTimeExpressions`). The model
+  also emits the CONTRADICTION `covered: false` with a real name filled in
+  (observed live on a paraphrase, refs #430); the parser leaves both slots
+  unset then, since asserting no-coverage about a monitor the model itself
+  named is the worst outcome.
+- Adding the `when` slot to the parse flipped "front door" (no door
+  monitor) from a clean noMatch to covered:true with the WHOLE roster selected,
+  under two rule wordings (refs #434): unrelated schema fields perturb a
+  borderline judgment, so re-run the parse eval after ANY parse-prompt or
+  schema change. The fix is structural, not wording: a whole-roster
+  selection leaves the slot unset, since it pins nothing an unpinned query
+  lacks and is the false-cover signature.
+- Some judgments stay wrong under every wording, and the fix is a code
+  gate over the model's OWN structured output (refs #446): `continues`
+  calls a standalone place comparison a follow-up (2/2, two wordings), and
+  the windows call emits one window per compared PLACE (2/2 under three
+  wordings) - so a coverage result of two or more groups deterministically
+  withholds the previous period and hands timing to the scan floor.
+  Context is structured facts, never answer prose: the model mined "truck",
+  "Front Yard", and "today" out of answers in three live transcripts.
+- One question per judgment beats one consolidated call (refs #438,
+  measured 2026-09): place coverage judged inside the full parse prompt
+  failed live ("rear of my house" -> no-coverage with a Backyard monitor
+  listed) and a `thinking` self-explanation field only ROTATED the failures
+  across four wordings (each fix broke a previously passing case). The same
+  model on a dedicated three-field coverage prompt scores 18/18 on every
+  one of those cases, reasoning off, no extra rules. The interpreter's
+  `meaning` field (restate which days the phrase covers, decoded first in
+  every branch) is the same pattern at micro scale: "all this week" decoded
+  none:true without it and a real window with it. Split the interrogation
+  before tuning its wording.
+- The full parse (refs #432, `prompt-eval.mts parse`, temp 0, 2026-09):
+  slots as array enums (monitors as a SET, subject, objects) with an
+  umbrella-coverage rule (a house contains what its monitors watch) scores 30/30
+  on qwen3:8b, including "front of my house" -> both front monitors,
+  "folks" -> person, and German -> the door monitor - the cases the single
+  slot and the English category list failed. llama3.2 scores 8/20, mostly
+  kind misroutes (ACTION for count questions); qwen3:8b remains the
+  recommended Ollama model. With the `when` slot merged in (refs #434) the
+  parse scores 36/36 and the separate extraction call is gone on the roster
+  lane; the eval's extract stage still measures the roster-less fallback's
+  model-only recall, where multi-phrase misses are pre-existing and the
+  scan union covers them. First on-device datapoint (refs #449, Pixel 10
+  logcat): Gemini Nano ran "this month" as a ROLLING 30 days - schema
+  gating is decorative on a backend that cannot constrain decoding, so
+  every calendar concept needs a first-class field with code arithmetic
+  (`month: this|last` added, mirroring `week`); a parse-time veto of
+  un-offered branches was considered and rejected (it would turn an English
+  regex into an output gate and break non-English rolling phrases). qwen3:8b
+  adopted the new field unprompted and holds time 124/124; Nano's own score
+  comes from the settings system-model eval, run on the device. After the #438 split, routing scores 24/24 and
+  coverage 18/18, with every interpret class at 100% including the new
+  calendar-week field and the meaning-first branches. With the #440
+  context and app-default additions, routing scores 36/36 (standalone
+  status questions, bare follow-ups with the previous exchange embedded)
+  and coverage 20/20; the tool-less chat lane fabricated a healthy-system
+  report when handed a misrouted question ("no recent events detected"
+  after a turn reporting 86), so it now carries the action lane's
+  never-state wording and the kind/subject contradiction flip backs it in
+  code.
 - Apple Foundation Models invents tool arguments (validate before use) and
   calls real tools on greeting turns; the first tool call on a tool-less
   turn gets a no-tools pushback (578787dc).
@@ -131,11 +205,16 @@ after any prompt or provider change and put both scores in the PR.
   never fork the prompt text into an eval. A hand-copied prompt drifted
   once and measured phantom failures. Two prompt rewrites shipped
   unmeasured, scored worse, and were reverted (refs #259).
+- The same rule holds for PARSERS: the time eval once raw-JSON.parsed the
+  interpreter's replies instead of running production `parseFields`, so the
+  `week` and weekday-range fields scored 100% while every live call parsed
+  them to {} and errored ("all this week", refs #442). An eval must run the
+  reply through the exact production parse/derive functions, exported for
+  it, or it measures the model instead of the pipeline.
 - Plain `npx tsx` scripts cannot import app modules that read
   `import.meta.env`; use vitest with `// @vitest-environment node` and
   stub `Platform.shouldUseProxy` false, or `lib/http.ts` rewrites absolute
-  URLs to the dev proxy. Run vitest from `app/`, never the repo root (the
-  root run resolves a different config and reports phantom failures).
+  URLs to the dev proxy.
 
 This file owns model-selection, model-behavior, and eval facts. Tool-loop
 conduct (grounding, error feedback) lives in the Assistant tool loop

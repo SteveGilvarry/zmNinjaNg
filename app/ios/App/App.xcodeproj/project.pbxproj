@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 48;
+	objectVersion = 60;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -14,22 +14,51 @@
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
+		5B18983053F945B4B5795775 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 342B76BE0A8DFBD3577B40B4 /* Foundation.framework */; };
+		6352BDB69D0DBF35314EFFB8 /* LlamaBridgeInterface.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 48F2C718FA0568148344BD49 /* LlamaBridgeInterface.framework */; };
+		965852A61D22D4549CDBF54F /* LlamaKit in Frameworks */ = {isa = PBXBuildFile; productRef = DC11AA0200000000000F0011 /* LlamaKit */; };
+		A1942267085C1CCEEE2FE5D1 /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD9E269869C2E60B8123C68F /* LlamaEngine.swift */; };
+		A40D2CC61BD3521AA0A42DD5 /* LlamaBridgeInterface.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 48F2C718FA0568148344BD49 /* LlamaBridgeInterface.framework */; };
 		A88DB358838FDF0A668FC00E /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = C711DAF4018D41AEA77227D3 /* CapApp-SPM */; };
-		DC11AA0200000000000F0005 /* LlamaKit in Frameworks */ = {isa = PBXBuildFile; productRef = DC11AA0200000000000F0011 /* LlamaKit */; };
-		DC11AA0200000000000F0001 /* LlamaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC11AA0200000000000F0002 /* LlamaPlugin.swift */; };
-		DC12AA0200000000000F0001 /* AppleIntelligencePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC12AA0200000000000F0002 /* AppleIntelligencePlugin.swift */; };
-		DC11AA0200000000000F0003 /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC11AA0200000000000F0004 /* LlamaEngine.swift */; };
+		A8CD5F29FD25ED7F87430BD7 /* LlamaBridgeInterface.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 48F2C718FA0568148344BD49 /* LlamaBridgeInterface.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B937075629299B29F0C42BD9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 342B76BE0A8DFBD3577B40B4 /* Foundation.framework */; };
+		D93F0CD435644D9BA35072F0 /* LlamaEngineBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE50F0E038E6F917E503DD82 /* LlamaEngineBridge.swift */; };
 		DC10E70100000000000F0001 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC10E70100000000000F0003 /* NotificationService.swift */; };
 		DC10E70100000000000F0002 /* ImageNotification.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = DC10E70100000000000F0005 /* ImageNotification.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DC11AA0200000000000F0001 /* LlamaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC11AA0200000000000F0002 /* LlamaPlugin.swift */; };
+		DC12AA0200000000000F0001 /* AppleIntelligencePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC12AA0200000000000F0002 /* AppleIntelligencePlugin.swift */; };
 		DC31AE442F5DAA5700F5EABD /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DC31AE432F5DAA5700F5EABD /* PrivacyInfo.xcprivacy */; };
 		DC31AE452F5DAA5700F5EABD /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DC31AE432F5DAA5700F5EABD /* PrivacyInfo.xcprivacy */; };
 		DC4FCM0130000000000F0001 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = DC4FCM0130000000000F0002 /* GoogleService-Info.plist */; };
 		DC55AA0100000000000F0001 /* SSLTrustPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC55AA0100000000000F0002 /* SSLTrustPlugin.swift */; };
 		DC55AA0100000000000F0003 /* SafeAreaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC55AA0100000000000F0004 /* SafeAreaPlugin.swift */; };
 		DC55AA0100000000000F0005 /* X509CertInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC55AA0100000000000F0006 /* X509CertInfo.swift */; };
+		EB48616D03B3D36B2C775C19 /* LlamaBridge.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 73E54F1D458DE00BFE506404 /* LlamaBridge.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		FABFBAA8DC68BA28166F60A6 /* LlamaEngineBridging.swift in Sources */ = {isa = PBXBuildFile; fileRef = F157104D33B31424FDFCB439 /* LlamaEngineBridging.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		392F306698F8685B840C606E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EE24ECC4BC0EC81BA19A2A74;
+			remoteInfo = LlamaBridgeInterface;
+		};
+		7232504DFE56D4F1605FB054 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EE24ECC4BC0EC81BA19A2A74;
+			remoteInfo = LlamaBridgeInterface;
+		};
+		870AD750B643076065192D7E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 23C81477C8490FE1F0DD22DB;
+			remoteInfo = LlamaBridge;
+		};
 		DC10E70100000000000F000F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
@@ -51,10 +80,24 @@
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FA0F5E966E4FD9B2A71AC32C /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				EB48616D03B3D36B2C775C19 /* LlamaBridge.framework in Embed Frameworks */,
+				A8CD5F29FD25ED7F87430BD7 /* LlamaBridgeInterface.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
+		342B76BE0A8DFBD3577B40B4 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		48F2C718FA0568148344BD49 /* LlamaBridgeInterface.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = LlamaBridgeInterface.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -63,29 +106,41 @@
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		73E54F1D458DE00BFE506404 /* LlamaBridge.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = LlamaBridge.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		AE50F0E038E6F917E503DD82 /* LlamaEngineBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LlamaEngineBridge.swift; sourceTree = "<group>"; };
 		DC10E70100000000000F0003 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		DC10E70100000000000F0004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		DC10E70100000000000F0005 /* ImageNotification.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ImageNotification.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DC11AA0200000000000F0002 /* LlamaPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaPlugin.swift; sourceTree = "<group>"; };
+		DC12AA0200000000000F0002 /* AppleIntelligencePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleIntelligencePlugin.swift; sourceTree = "<group>"; };
 		DC31AE432F5DAA5700F5EABD /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		DC3ECBB92EFC1BDC00F7400B /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
 		DC4FCM0130000000000F0002 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		DC55AA0100000000000F0002 /* SSLTrustPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSLTrustPlugin.swift; sourceTree = "<group>"; };
-		DC11AA0200000000000F0002 /* LlamaPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaPlugin.swift; sourceTree = "<group>"; };
-		DC12AA0200000000000F0002 /* AppleIntelligencePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleIntelligencePlugin.swift; sourceTree = "<group>"; };
-		DC11AA0200000000000F0004 /* LlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
 		DC55AA0100000000000F0004 /* SafeAreaPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeAreaPlugin.swift; sourceTree = "<group>"; };
 		DC55AA0100000000000F0006 /* X509CertInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = X509CertInfo.swift; sourceTree = "<group>"; };
 		DCEC04202EE7528400FEFD4D /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		DD9E269869C2E60B8123C68F /* LlamaEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
+		F157104D33B31424FDFCB439 /* LlamaEngineBridging.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LlamaEngineBridging.swift; sourceTree = "<group>"; };
+		A7B30C1E2F00000000000001 /* Version.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Version.xcconfig; sourceTree = "<group>"; };
 		F334D5C61ABB10E6E182918F /* debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		2F2E26659848F7A6E6B4B05F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B937075629299B29F0C42BD9 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		504EC3011FED79650016851F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				A88DB358838FDF0A668FC00E /* CapApp-SPM in Frameworks */,
-				DC11AA0200000000000F0005 /* LlamaKit in Frameworks */,
+				A40D2CC61BD3521AA0A42DD5 /* LlamaBridgeInterface.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -96,9 +151,28 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		EA43F78B15C9C85720B577A0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5B18983053F945B4B5795775 /* Foundation.framework in Frameworks */,
+				965852A61D22D4549CDBF54F /* LlamaKit in Frameworks */,
+				6352BDB69D0DBF35314EFFB8 /* LlamaBridgeInterface.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		4CCB1072CC161B10BC71806C /* LlamaBridge */ = {
+			isa = PBXGroup;
+			children = (
+				DD9E269869C2E60B8123C68F /* LlamaEngine.swift */,
+				AE50F0E038E6F917E503DD82 /* LlamaEngineBridge.swift */,
+			);
+			path = LlamaBridge;
+			sourceTree = SOURCE_ROOT;
+		};
 		504EC2FB1FED79650016851F = {
 			isa = PBXGroup;
 			children = (
@@ -106,6 +180,10 @@
 				DC10E70100000000000F0006 /* ImageNotification */,
 				504EC3051FED79650016851F /* Products */,
 				F334D5C61ABB10E6E182918F /* debug.xcconfig */,
+				A7B30C1E2F00000000000001 /* Version.xcconfig */,
+				CD7F01012ABAF7375946FB81 /* Frameworks */,
+				4CCB1072CC161B10BC71806C /* LlamaBridge */,
+				5275FCF16B89DD7C02B972BC /* LlamaBridgeInterface */,
 			);
 			sourceTree = "<group>";
 		};
@@ -114,6 +192,8 @@
 			children = (
 				504EC3041FED79650016851F /* App.app */,
 				DC10E70100000000000F0005 /* ImageNotification.appex */,
+				73E54F1D458DE00BFE506404 /* LlamaBridge.framework */,
+				48F2C718FA0568148344BD49 /* LlamaBridgeInterface.framework */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -129,7 +209,6 @@
 				DC55AA0100000000000F0002 /* SSLTrustPlugin.swift */,
 				DC11AA0200000000000F0002 /* LlamaPlugin.swift */,
 				DC12AA0200000000000F0002 /* AppleIntelligencePlugin.swift */,
-				DC11AA0200000000000F0004 /* LlamaEngine.swift */,
 				DC55AA0100000000000F0004 /* SafeAreaPlugin.swift */,
 				DC55AA0100000000000F0006 /* X509CertInfo.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -143,6 +222,22 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		5275FCF16B89DD7C02B972BC /* LlamaBridgeInterface */ = {
+			isa = PBXGroup;
+			children = (
+				F157104D33B31424FDFCB439 /* LlamaEngineBridging.swift */,
+			);
+			path = LlamaBridgeInterface;
+			sourceTree = SOURCE_ROOT;
+		};
+		CD7F01012ABAF7375946FB81 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				E670FE8DE2E1940811860F85 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 		DC10E70100000000000F0006 /* ImageNotification */ = {
 			isa = PBXGroup;
 			children = (
@@ -152,9 +247,56 @@
 			path = ImageNotification;
 			sourceTree = "<group>";
 		};
+		E670FE8DE2E1940811860F85 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				342B76BE0A8DFBD3577B40B4 /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
+/* Begin PBXHeadersBuildPhase section */
+		0B3375DEF67B100D2511E678 /* Headers */ = {
+			isa = PBXHeadersBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9B74F05D65783A4AD2D7E38F /* Headers */ = {
+			isa = PBXHeadersBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXHeadersBuildPhase section */
+
 /* Begin PBXNativeTarget section */
+		23C81477C8490FE1F0DD22DB /* LlamaBridge */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BC42940053684D25490D5B26 /* Build configuration list for PBXNativeTarget "LlamaBridge" */;
+			buildPhases = (
+				0B3375DEF67B100D2511E678 /* Headers */,
+				1C6A5197FC1A392DD66DD985 /* Sources */,
+				EA43F78B15C9C85720B577A0 /* Frameworks */,
+				E515082C193A3F00AA098486 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				0841D07D192FF1248C384752 /* PBXTargetDependency */,
+			);
+			name = LlamaBridge;
+			packageProductDependencies = (
+				DC11AA0200000000000F0011 /* LlamaKit */,
+			);
+			productName = LlamaBridge;
+			productReference = 73E54F1D458DE00BFE506404 /* LlamaBridge.framework */;
+			productType = "com.apple.product-type.framework";
+		};
 		504EC3031FED79650016851F /* App */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 504EC3161FED79650016851F /* Build configuration list for PBXNativeTarget "App" */;
@@ -163,16 +305,19 @@
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
 				DC10E70100000000000F000B /* Embed App Extensions */,
+				FA0F5E966E4FD9B2A71AC32C /* Embed Frameworks */,
+				F1EF0254C4A4E84484CC8DE9 /* Embed llama.framework (not linked) */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				DC10E70100000000000F0010 /* PBXTargetDependency */,
+				13C232FC5F5DF69FE06B9FC6 /* PBXTargetDependency */,
+				538EA44071FB6B92EB092734 /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
 				C711DAF4018D41AEA77227D3 /* CapApp-SPM */,
-				DC11AA0200000000000F0011 /* LlamaKit */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -194,6 +339,24 @@
 			productName = ImageNotification;
 			productReference = DC10E70100000000000F0005 /* ImageNotification.appex */;
 			productType = "com.apple.product-type.app-extension";
+		};
+		EE24ECC4BC0EC81BA19A2A74 /* LlamaBridgeInterface */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 703D40C42FBB206C8CF3EA4B /* Build configuration list for PBXNativeTarget "LlamaBridgeInterface" */;
+			buildPhases = (
+				9B74F05D65783A4AD2D7E38F /* Headers */,
+				153773EF8C34BA2F4DBB88C8 /* Sources */,
+				2F2E26659848F7A6E6B4B05F /* Frameworks */,
+				7E305A0DC2C8422BC13A7AFC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LlamaBridgeInterface;
+			productName = LlamaBridgeInterface;
+			productReference = 48F2C718FA0568148344BD49 /* LlamaBridgeInterface.framework */;
+			productType = "com.apple.product-type.framework";
 		};
 /* End PBXNativeTarget section */
 
@@ -234,6 +397,8 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				DC10E70100000000000F0007 /* ImageNotification */,
+				23C81477C8490FE1F0DD22DB /* LlamaBridge */,
+				EE24ECC4BC0EC81BA19A2A74 /* LlamaBridgeInterface */,
 			);
 		};
 /* End PBXProject section */
@@ -254,6 +419,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7E305A0DC2C8422BC13A7AFC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		DC10E70100000000000F0009 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -262,9 +434,56 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E515082C193A3F00AA098486 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		F1EF0254C4A4E84484CC8DE9 /* Embed llama.framework (not linked) */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${BUILT_PRODUCTS_DIR}/llama.framework",
+			);
+			name = "Embed llama.framework (not linked)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/llama.framework",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# llama.framework must ship in the bundle for LlamaBridge to dlopen, but the\n# app must not LINK it: anything the app links is bound by dyld at launch, and\n# llama needs Accelerate symbols that do not exist before iOS 16.4 (issue #421).\n# Xcode only embeds a package product for the target that links it, and that is\n# now LlamaBridge, so copy it in here and sign it like any embedded framework.\nset -e\nsrc=\"${BUILT_PRODUCTS_DIR}/llama.framework\"\ndst=\"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}\"\n[ -d \"$src\" ] || { echo \"error: $src missing\"; exit 1; }\nmkdir -p \"$dst\"\nrsync -a --delete \"$src\" \"$dst/\"\nif [ -n \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n  codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY}\" ${OTHER_CODE_SIGN_FLAGS:-} --preserve-metadata=identifier,entitlements,flags \"$dst/llama.framework\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
+		153773EF8C34BA2F4DBB88C8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FABFBAA8DC68BA28166F60A6 /* LlamaEngineBridging.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C6A5197FC1A392DD66DD985 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1942267085C1CCEEE2FE5D1 /* LlamaEngine.swift in Sources */,
+				D93F0CD435644D9BA35072F0 /* LlamaEngineBridge.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		504EC3001FED79650016851F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -273,7 +492,6 @@
 				DC55AA0100000000000F0001 /* SSLTrustPlugin.swift in Sources */,
 				DC11AA0200000000000F0001 /* LlamaPlugin.swift in Sources */,
 				DC12AA0200000000000F0001 /* AppleIntelligencePlugin.swift in Sources */,
-				DC11AA0200000000000F0003 /* LlamaEngine.swift in Sources */,
 				DC55AA0100000000000F0003 /* SafeAreaPlugin.swift in Sources */,
 				DC55AA0100000000000F0005 /* X509CertInfo.swift in Sources */,
 			);
@@ -290,6 +508,24 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		0841D07D192FF1248C384752 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = LlamaBridgeInterface;
+			target = EE24ECC4BC0EC81BA19A2A74 /* LlamaBridgeInterface */;
+			targetProxy = 7232504DFE56D4F1605FB054 /* PBXContainerItemProxy */;
+		};
+		13C232FC5F5DF69FE06B9FC6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = LlamaBridge;
+			target = 23C81477C8490FE1F0DD22DB /* LlamaBridge */;
+			targetProxy = 870AD750B643076065192D7E /* PBXContainerItemProxy */;
+		};
+		538EA44071FB6B92EB092734 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = LlamaBridgeInterface;
+			target = EE24ECC4BC0EC81BA19A2A74 /* LlamaBridgeInterface */;
+			targetProxy = 392F306698F8685B840C606E /* PBXContainerItemProxy */;
+		};
 		DC10E70100000000000F0010 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = DC10E70100000000000F0007 /* ImageNotification */;
@@ -319,6 +555,7 @@
 /* Begin XCBuildConfiguration section */
 		504EC3141FED79650016851F /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A7B30C1E2F00000000000001 /* Version.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -377,6 +614,7 @@
 		};
 		504EC3151FED79650016851F /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A7B30C1E2F00000000000001 /* Version.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -420,7 +658,8 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
-				SWIFT_OPTIMIZATION_LEVEL = "-Owholemodule";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -434,14 +673,19 @@
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2687;
 				DEVELOPMENT_TEAM = P97TSUFFDX;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)",
+				);
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)";
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 2.2.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -460,14 +704,19 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = App/AppRelease.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2687;
 				DEVELOPMENT_TEAM = P97TSUFFDX;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)",
+				);
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_DIR)";
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 2.2.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -476,17 +725,114 @@
 			};
 			name = Release;
 		};
+		79FCD370445E1C3D301B3642 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEFINES_MODULE = YES;
+				DEVELOPMENT_TEAM = P97TSUFFDX;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG.LlamaBridgeInterface;
+				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+				VERSION_INFO_PREFIX = "";
+			};
+			name = Release;
+		};
+		AC7643E10A8257683A7C4187 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEFINES_MODULE = YES;
+				DEVELOPMENT_TEAM = P97TSUFFDX;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG.LlamaBridgeInterface;
+				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+				VERSION_INFO_PREFIX = "";
+			};
+			name = Debug;
+		};
+		B6DD66EA0BA3EA30434AB942 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUILD_LIBRARY_FOR_DISTRIBUTION = NO;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEFINES_MODULE = YES;
+				DEVELOPMENT_TEAM = P97TSUFFDX;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = LlamaBridge;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG.LlamaBridge;
+				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+				VERSION_INFO_PREFIX = "";
+			};
+			name = Release;
+		};
 		DC10E70100000000000F000C /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2687;
 				DEVELOPMENT_TEAM = P97TSUFFDX;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ImageNotification/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 2.2.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG.ImageNotify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -499,13 +845,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2687;
 				DEVELOPMENT_TEAM = P97TSUFFDX;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ImageNotification/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 2.2.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG.ImageNotify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -513,6 +862,38 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
+		};
+		EA1E7BAB3E1FB1E617C8BCBA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUILD_LIBRARY_FOR_DISTRIBUTION = NO;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEFINES_MODULE = YES;
+				DEVELOPMENT_TEAM = P97TSUFFDX;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = LlamaBridge;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.8.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zoneminder.zmNinjaNG.LlamaBridge;
+				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+				VERSION_INFO_PREFIX = "";
+			};
+			name = Debug;
 		};
 /* End XCBuildConfiguration section */
 
@@ -534,6 +915,24 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
+		};
+		703D40C42FBB206C8CF3EA4B /* Build configuration list for PBXNativeTarget "LlamaBridgeInterface" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				79FCD370445E1C3D301B3642 /* Release */,
+				AC7643E10A8257683A7C4187 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BC42940053684D25490D5B26 /* Build configuration list for PBXNativeTarget "LlamaBridge" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B6DD66EA0BA3EA30434AB942 /* Release */,
+				EA1E7BAB3E1FB1E617C8BCBA /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
 		};
 		DC10E70100000000000F000E /* Build configuration list for PBXNativeTarget "ImageNotification" */ = {
 			isa = XCConfigurationList;

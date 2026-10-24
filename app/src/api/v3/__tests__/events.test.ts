@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ApiClient } from '../../client';
-import { toV3Timestamp, getMonitorEventsSince } from '../events';
+import { toV3Timestamp, getMonitorEventsSince, getEvents } from '../events';
+import { asProfileId } from '../../types';
 
 describe('toV3Timestamp', () => {
   it('converts a naive local datetime to a full RFC3339 instant', () => {
@@ -88,5 +89,48 @@ describe('getMonitorEventsSince', () => {
       count: 0,
       newest: null,
     });
+  });
+});
+
+describe('getEvents filters ported from the legacy backend', () => {
+  function clientReturning(items: unknown[]) {
+    const get = vi.fn().mockResolvedValue({
+      data: { items, total: items.length, per_page: 100, current_page: 1, last_page: 1 },
+    });
+    return { client: { backend: 'zmapi-v3', get } as unknown as ApiClient, get };
+  }
+  const ev = (id: number, start: string, cause: string) => ({
+    id, monitor_id: 1, name: `Event-${id}`, width: 1920, height: 1080, start_date_time: start, cause,
+  });
+
+  it('asks the server for the Linked cause the "only linked" filter sets', async () => {
+    const { client, get } = clientReturning([]);
+
+    await getEvents(client, asProfileId('p1'), { cause: 'Linked' });
+
+    expect(get.mock.calls[0][1].params.cause).toBe('Linked');
+  });
+
+  it('drops events starting after startDateTimeMax, which zm-api cannot filter', async () => {
+    const { client } = clientReturning([
+      ev(1, '2026-06-09 09:00:00', 'Motion'),
+      ev(2, '2026-06-09 10:00:00', 'Motion'),
+      ev(3, '2026-06-09 11:00:00', 'Motion'),
+    ]);
+
+    const res = await getEvents(client, asProfileId('p1'), { startDateTimeMax: '2026-06-09 10:00:00' });
+
+    expect(res.events.map((e) => String(e.Event.Id))).toEqual(['1', '2']);
+  });
+
+  it('drops events whose cause matches causeExclude', async () => {
+    const { client } = clientReturning([
+      ev(1, '2026-06-09 09:00:00', 'Motion'),
+      ev(2, '2026-06-09 10:00:00', 'Linked'),
+    ]);
+
+    const res = await getEvents(client, asProfileId('p1'), { causeExclude: 'Linked' });
+
+    expect(res.events.map((e) => String(e.Event.Id))).toEqual(['1']);
   });
 });

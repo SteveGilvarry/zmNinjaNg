@@ -1,8 +1,24 @@
 # Montage
 
+```{figure} ../_static/img/screens/montage/grid-desktop.jpg
+:align: center
+:width: 100%
+:alt: The Montage on desktop: a toolbar with group filter, column count, Edit, fullscreen, refresh and more buttons above four live camera tiles in two columns
+
+The Montage on desktop
+```
+
 The Montage view shows multiple camera feeds at once in a drag-and-drop grid.
 
 ## Toolbar
+
+```{figure} ../_static/img/screens/montage/toolbar.jpg
+:align: center
+:width: 360px
+:alt: The Montage toolbar on a phone: group filter, column presets, Edit Layout, Fullscreen, Refresh and the more menu
+
+The Montage toolbar
+```
 
 The toolbar appears above the grid. You can hide or show it using the eye icon in the app header (desktop sidebar or mobile top bar). The toolbar contains:
 
@@ -14,6 +30,14 @@ The toolbar appears above the grid. You can hide or show it using the eye icon i
 - **Fullscreen**: expand the grid to fill the entire screen
 - **More (⋮) → Show monitors**: uncheck a camera to drop its tile from the grid, check it again to bring it back. Nothing changes on the server, and the choice survives a reload
 
+```{figure} ../_static/img/screens/montage/menu.jpg
+:align: right
+:width: 162px
+:alt: The Montage more menu with Fit whole image, Crop to fill, Analysis frames, Scroll buttons and Show monitors
+
+The ⋮ menu
+```
+
 While aggregating, each entry in **Show monitors** names the server it comes
 from, since two servers can have cameras with the same name. Hiding one
 server's camera leaves the other server's camera of that name on screen.
@@ -23,8 +47,8 @@ each tile is a live connection and combining servers multiplies them. The
 slots are shared out evenly between the servers in view, so every server is
 represented rather than the first one filling the grid on its own. Past that
 limit the remaining cameras collapse into an overflow notice above the grid
-rather than opening more connections. Raise or lower the limit under
-**Aggregate performance** in {doc}`settings`.
+rather than opening more connections. Raise or lower the limit in
+the group's performance section (for example **All Servers performance**) under Live Streaming in [Settings](settings.md#group-performance).
 
 Every toolbar control works the same way while aggregating, including edit
 mode, column presets and saved layouts. The arrangement is kept separately
@@ -33,6 +57,14 @@ server's single-profile layout alone. Tiles are tracked per server, so two
 servers with a camera on the same ID keep separate cells.
 
 ## Edit Mode
+
+```{figure} ../_static/img/screens/montage/edit.jpg
+:align: right
+:width: 240px
+:alt: The Montage in edit mode on a phone: yellow handles on each tile corner, a pin on each tile and the scroll pad on the right edge
+
+Edit mode
+```
 
 Tap **Edit Layout** to rearrange the grid:
 
@@ -43,8 +75,8 @@ Tap **Edit Layout** to rearrange the grid:
 - **Save Layout**: save the current arrangement under a name so you can reload it later
 - **Scroll pad**: buttons on the right edge of the screen that move the grid
 
-The ⋮ menu also carries how a feed fills its tile — **Fit whole image** or
-**Crop to fill** — and **Analysis frames**, settings you pick once rather than
+The ⋮ menu also carries how a feed fills its tile (**Fit whole image** or
+**Crop to fill**) and **Analysis frames**, settings you pick once rather than
 reach for.
 
 In edit mode a drag anywhere on a cell moves that cell, so on a touch screen
@@ -60,6 +92,14 @@ turning on for a tablet, where a swipe lands on a tile rather than the page.
 Tap **Done** to leave edit mode.
 
 ## Fullscreen Mode
+
+```{figure} ../_static/img/screens/montage/fullscreen.jpg
+:align: right
+:width: 240px
+:alt: The Montage in fullscreen on a phone: a thin toolbar with refresh, lock and a red Exit button above the camera tiles
+
+Fullscreen mode
+```
 
 Tap **Fullscreen** to expand the grid to fill the screen. In fullscreen mode:
 
@@ -80,7 +120,7 @@ Each tile honors the same streaming rules as elsewhere in the app:
 - Monitors with Go2RTC enabled stream live video (WebRTC, MSE, or HLS).
 - Monitors on MJPEG follow the global *Streaming Mode* setting, *Streaming* shows continuous MJPEG, *Snapshot* shows a periodic JPEG that refreshes on the configured interval. While aggregating, each tile follows its own server's setting unless you set the group's Streaming Mode in {doc}`settings`.
 
-Go2RTC streams in the montage are muted by default. The protocol label (MJPEG/MSE/WebRTC) visibility is controlled by the toolbar eye toggle. Monitors that cannot be reached display a VideoOff placeholder instead of a broken feed.
+Go2RTC streams in the montage are muted by default. Tap the speaker icon on a tile to unmute it; the app remembers the choice per monitor, so that monitor starts unmuted next time until you mute it again. A tile's ⋮ menu also has **Monitor details**, the same capture-settings popover the Monitors page opens from its info button. The protocol label (MJPEG/MSE/WebRTC) visibility is controlled by the toolbar eye toggle. Monitors that cannot be reached display a VideoOff placeholder instead of a broken feed.
 
 ## Performance
 
@@ -92,10 +132,35 @@ For a per-platform breakdown of where the ~6-stream limit applies, see {ref}`Con
 If you have many cameras, use **Low bandwidth mode** in Settings to reduce data usage. You can also filter to show only the cameras you need, or use saved layouts to switch between different subsets.
 :::
 
+### Paging a long list
+
+With more than a handful of cameras the montage asks the server for every feed
+at once, and a browser only opens six connections to one server. The rest queue
+behind those six, so on a large montage most tiles sit empty and the ones you
+are looking at fill slowly.
+
+**Monitors per page** in {doc}`settings` splits the grid into pages instead:
+set it to 12 and the montage shows twelve tiles with arrows in the toolbar to
+step through the rest. The tiles on the other pages are not running in the
+background, they are not built at all, so nothing competes with what is in
+front of you. Twelve fill about as fast as twelve can.
+
+It is off by default, and off means what it always did: one page with every
+camera on it. The arrows appear only when there is a second page, so setting it
+to 12 on a montage of nine changes nothing you can see. The same setting pages
+the Monitors screen, and the page you are on is not remembered - both screens
+open on the first page.
+
+**Edit layout** shows the whole montage, however small the page is, and the
+arrows disappear while you are editing. Arranging tiles is a job for the whole
+wall, and it means a drag or a resize can never lose the positions you set for
+cameras that happen to be on another page. Leaving edit mode puts you back on
+the page you were on.
+
 ### While aggregating
 
-Combining servers multiplies all of the above, so **Aggregate performance**
-in {doc}`settings` carries four switches that only apply to the combined
+Combining servers multiplies all of the above, so
+the group's performance section (for example **All Servers performance**) under Live Streaming in [Settings](settings.md#group-performance) carries four switches that only apply to the combined
 montage. None of them change any server's own settings, and none apply when
 you are on a single server.
 
@@ -109,7 +174,7 @@ you are on a single server.
   and opens it again as you scroll back. A tile you scroll past keeps its
   connection for a second or two, so moving through a long grid does not
   reconnect everything you pass. This changes which cameras are streaming,
-  never which are on the page: the stream limit still decides that, and
+  never which tiles are in the grid: the stream limit still decides that, and
   scrolling does not bring an overflow camera in.
 - **Idle timeout** drops the tiles to periodic snapshots after the minutes you
   set with no touch, click or keypress. Any interaction puts them back, and so

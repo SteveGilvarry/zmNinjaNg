@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { SERVER_SCOPED_SETTINGS } from '../stores/settings-scope';
+import { LANGUAGE_CODES } from '../locales/resources';
 
 const repoRoot = path.resolve(__dirname, '../../..');
 const appSrc = path.resolve(repoRoot, 'app/src');
@@ -25,6 +27,10 @@ const sourceText = walk(appSrc)
 
 function srcFiles(): string[] {
   return walk(appSrc);
+}
+
+function srcRelativePath(file: string): string {
+  return path.relative(appSrc, file).split(path.sep).join('/');
 }
 
 function read(f: string): string {
@@ -87,6 +93,16 @@ describe('AGENTS.project.md architecture contracts', () => {
       }
     }
   });
+
+  it('the Localization contract lists every bundled locale', () => {
+    // The contract names the locales so an agent knows how many files a string
+    // touches. It said seven while fa made eight (refs #555).
+    const md = fs.readFileSync(projectFile, 'utf8');
+    const localization = parseContracts(md).find((c) => c.name === 'Localization');
+    const pathLine = localization?.body.split('\n').find((l) => l.startsWith('Path:')) ?? '';
+    const listed = pathLine.match(/`app\/src\/locales\/` \(([^)]+)\)/)?.[1].split(/,\s*/) ?? [];
+    expect(listed.sort()).toEqual([...LANGUAGE_CODES].sort());
+  });
 });
 
 describe('AGENTS.md stays portable', () => {
@@ -117,7 +133,17 @@ describe('AGENTS.md stays portable', () => {
     // 2000 -> 2050 (refs #337): the assistant tool-loop contract gained the
     // multi-server path, and the entry was already compressed to pay for most
     // of it. A contract nobody can find is worse than 50 words.
-    const WORD_BUDGET = 2050;
+    // 2050 -> 2100 (refs #385 follow-up): P2 and C6 gained the gates M1
+    // demands (proven-red job, quality ratchet), P1 the out-of-scope ledger
+    // and acceptance lines; the verification section was compressed to pay
+    // for half of it.
+    // 2100 -> 4000 (maintainer decision, 2026-08-30): headroom, not a target.
+    // Context windows stopped being the constraint; instruction-following
+    // degrades with rule count, not file size, so the discipline stays the
+    // same: gates over prose, playbooks over always-loaded text, and every
+    // addition still answers "can a script check this instead". The files
+    // sit at ~2100; treat the gap as room for future rules, not an invitation.
+    const WORD_BUDGET = 4000;
     const words = (f: string) =>
       fs.readFileSync(path.join(repoRoot, f), 'utf8').split(/\s+/).filter(Boolean).length;
     const total = words('AGENTS.md') + words('AGENTS.project.md') + words('CLAUDE.md');
@@ -130,18 +156,43 @@ describe('knowledge files stay evidence-backed and private-data-free (M5)', () =
     'agents/project/domain-context.md',
     'agents/project/llm-models.md',
     'agents/generic/claude-workflows.md',
+    'agents/project/glossary.md',
+    'agents/project/out-of-scope.md',
   ];
+
+  it('the PR template offers the Acceptance heading the ci.yml job requires', () => {
+    // This asserts the template only. It is NOT the gate on P1's
+    // acceptance-lines clause and was read as one for a month, during which
+    // four consecutive PRs shipped with no Acceptance section: a file
+    // containing a heading says nothing about any PR body. The real gate is
+    // the pr-acceptance job in ci.yml, which reads the body.
+    const template = fs.readFileSync(path.join(repoRoot, '.github/pull_request_template.md'), 'utf8');
+    expect(template).toMatch(/^## Acceptance$/m);
+
+    const ci = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+    expect(ci, 'the pr-acceptance job is what actually enforces P1').toMatch(/pr-acceptance:/);
+  });
+
+  it('every issue cited in out-of-scope has a reason line', () => {
+    const md = fs.readFileSync(path.join(repoRoot, 'agents/project/out-of-scope.md'), 'utf8');
+    const entries = md.split('\n- ').slice(1);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.split(/\s+/).length, `entry too short to carry a reason: ${entry.slice(0, 60)}`).toBeGreaterThan(12);
+    }
+  });
 
   it('every commit hash cited in domain-context exists in this repo', () => {
     const md = fs.readFileSync(path.join(repoRoot, 'agents/project/domain-context.md'), 'utf8');
     const hashes = [...new Set([...md.matchAll(/\b[0-9a-f]{8}\b/g)].map((m) => m[0]))];
     expect(hashes.length).toBeGreaterThan(0);
-    for (const hash of hashes) {
-      expect(
-        () => execSync(`git cat-file -e ${hash}^{commit}`, { cwd: repoRoot, stdio: 'pipe' }),
-        `cited commit ${hash} not found in history`,
-      ).not.toThrow();
-    }
+    const results = execFileSync('git', ['cat-file', '--batch-check'], {
+      cwd: repoRoot,
+      input: `${hashes.map((hash) => `${hash}^{commit}`).join('\n')}\n`,
+      encoding: 'utf8',
+    }).trim().split(/\r?\n/);
+    const missing = results.filter((result) => result.endsWith(' missing'));
+    expect(missing, 'cited commit hashes must resolve to commits').toEqual([]);
   });
 
   it('agent knowledge files contain no emails or IP addresses', () => {
@@ -182,8 +233,7 @@ describe('prose stays in developer voice (P10)', () => {
 describe('developer docs cite symbols, not line numbers', () => {
   it('no rst file carries a file.ts:NN citation', () => {
     // Line numbers rot silently as code moves; symbol names are greppable
-    // and survive edits. GitHub source links pin lines with #LNN, which
-    // this pattern does not match.
+    // and survive edits. GitHub #LNN anchors are covered by the next case.
     const offenders: string[] = [];
     const guideDir = path.join(repoRoot, 'docs/developer-guide');
     for (const file of fs.readdirSync(guideDir).filter((f) => f.endsWith('.rst'))) {
@@ -194,6 +244,61 @@ describe('developer docs cite symbols, not line numbers', () => {
         });
     }
     expect(offenders, `line-number citations found:\n${offenders.join('\n')}`).toEqual([]);
+  });
+
+  it('no rst file teaches a retired or invented symbol', () => {
+    // Nothing checked developer-guide symbol truth, and it showed: four
+    // chapters taught the HTTP singleton the Sessions contract deleted, and
+    // applySSLTrustSetting was cited at seven sites without ever having
+    // existed (the real function is applyTrustedCertificates). A contributor
+    // following the guide wrote code the contract gate then rejected.
+    const RETIRED: Record<string, string> = {
+      getApiClient: 'getSession(profileId).client, or createStoreApiClient',
+      setApiClient: 'getSession(profileId), which owns the per-profile client',
+      resetApiClient: 'resetAuthGates, or drop the session from the registry',
+      registerApiClientResetHook: 'resetAuthGates',
+      applySSLTrustSetting: 'applyTrustedCertificates(candidate?: TrustCandidate)',
+    };
+
+    // A name that comes back for real must update this list, not sit here
+    // passing while the guide is right and the test is wrong.
+    const revived = Object.keys(RETIRED).filter((name) =>
+      srcFiles().some((f) => !f.endsWith('agents-contracts.test.ts') && new RegExp(`\\b${name}\\b`).test(read(f))),
+    );
+    expect(revived, `these are back in app/src; drop them from RETIRED: ${revived.join(', ')}`).toEqual([]);
+
+    const offenders: string[] = [];
+    const guideDir = path.join(repoRoot, 'docs/developer-guide');
+    for (const file of fs.readdirSync(guideDir).filter((f) => f.endsWith('.rst'))) {
+      fs.readFileSync(path.join(guideDir, file), 'utf8')
+        .split('\n')
+        .forEach((line, i) => {
+          for (const [name, replacement] of Object.entries(RETIRED)) {
+            if (new RegExp(`\\b${name}\\b`).test(line)) {
+              offenders.push(`${file}:${i + 1} ${name} -> ${replacement}`);
+            }
+          }
+        });
+    }
+    expect(offenders, `developer guide teaches symbols that do not exist:\n${offenders.join('\n')}`).toEqual([]);
+  });
+
+  it('no source link pins a line number', () => {
+    // A #LNN anchor is a line number wearing a URL. All 246 of them had
+    // rotted: call-flows cited Monitors.tsx#L66 for the monitor-list query,
+    // which by then was a group-filter comment, and the reader lands
+    // confidently in the wrong place. The bare file link stays useful as the
+    // code moves; the prose names the symbol.
+    const offenders: string[] = [];
+    const guideDir = path.join(repoRoot, 'docs/developer-guide');
+    for (const file of fs.readdirSync(guideDir).filter((f) => f.endsWith('.rst'))) {
+      fs.readFileSync(path.join(guideDir, file), 'utf8')
+        .split('\n')
+        .forEach((line, i) => {
+          if (/blob\/[^\s>`]*#L\d+/.test(line)) offenders.push(`${file}:${i + 1} ${line.trim()}`);
+        });
+    }
+    expect(offenders, `source links pinned to a line number:\n${offenders.join('\n')}`).toEqual([]);
   });
 
   it('no mermaid block contains a semicolon', () => {
@@ -215,6 +320,183 @@ describe('developer docs cite symbols, not line numbers', () => {
       });
     }
     expect(offenders, `semicolons inside mermaid blocks:\n${offenders.join('\n')}`).toEqual([]);
+  });
+});
+
+/**
+ * The Never clauses that a grep can decide.
+ *
+ * Eleven contracts in AGENTS.project.md cited this file as their gate while it
+ * asserted only that the prose parsed and that the symbols it names exist. A
+ * reader who skips review of anything a gate enforces was skipping eleven
+ * unenforced contracts (M2). The clauses below are the ones a grep can settle;
+ * the rest now say `Gate: review.` and mean it.
+ *
+ * Comments are stripped before matching, so a doc comment that names a
+ * forbidden call (useBandwidthSettings.ts, providers/openai.ts) is not a hit.
+ */
+describe('contract Never clauses a grep can decide', () => {
+  const stripComments = (code: string) =>
+    code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+  /** Every non-test source file as [repo-relative path, comment-free text]. */
+  const codeFiles = (): [string, string][] =>
+    srcFiles()
+      .filter((f) => !f.includes('__tests__'))
+      .map((f) => [srcRelativePath(f), stripComments(read(f))]);
+
+  const offenders = (pattern: RegExp, exempt: (rel: string) => boolean = () => false) =>
+    codeFiles()
+      .filter(([rel, code]) => !exempt(rel) && pattern.test(code))
+      .map(([rel]) => rel);
+
+  it('Logging: no console calls outside the logger itself', () => {
+    expect(
+      offenders(/\bconsole\.\w/, (f) => f === 'lib/logger.ts' || f.startsWith('lib/log-file/')),
+    ).toEqual([]);
+  });
+
+  // AppLayout's cue watches <main>; a page that scrolls inside its own
+  // container never makes <main> overflow, so it has to mount the cue itself.
+  it('Scroll cue: every page with its own scroller mounts MoreBelowCue', () => {
+    const exempt = new Set([
+      // Its own scroller is the fullscreen overlay; the page view scrolls in <main>.
+      'pages/LiveActivity.tsx',
+      // Has its own scroll pad and pinch zoom.
+      'pages/Montage.tsx',
+      // First-run setup, rendered outside AppLayout.
+      'pages/ProfileForm.tsx',
+    ]);
+    const missing = codeFiles()
+      .filter(([rel, code]) => /^pages\/[^/]+\.tsx$/.test(rel) && /\boverflow-(y-)?auto\b/.test(code))
+      .filter(([rel, code]) => !exempt.has(rel) && !code.includes('<MoreBelowCue'))
+      .map(([rel]) => rel);
+    expect(missing).toEqual([]);
+  });
+
+  it('HTTP: no raw fetch or axios outside lib/http', () => {
+    expect(offenders(/(^|[^.\w])fetch\s*\(|\baxios\b/, (f) => f.startsWith('lib/http'))).toEqual(
+      [],
+    );
+  });
+
+  it('Native: Capacitor plugins are imported dynamically, never statically', () => {
+    // @capacitor/core holds Capacitor/registerPlugin themselves, not a plugin.
+    expect(offenders(/^import\s[^;]*?from\s+['"]@capacitor\/(?!core)/m)).toEqual([]);
+  });
+
+  it('Native: no promise resolves with a registerPlugin proxy', () => {
+    // The proxy answers every property access with a native method call, so
+    // resolving a promise with it makes the runtime probe `.then` as a plugin
+    // method. iOS rejects it ("App.then() is not implemented on ios"), the
+    // promise that adopted the proxy never settles, and the awaiter hangs for
+    // good: the listener never registers and no catch ever runs (refs #507).
+    // Resolve with an object the plugin sits inside and destructure after the
+    // await. Unit tests cannot see this - a mock plugin is a plain object,
+    // which is not a thenable - so the shapes are caught here instead.
+    const plugin = String.raw`['"](?:@capacitor(?:-\w+)*\/(?!core)[^'"]+|[^'"]*\/plugins\/[^'"]+)['"]`;
+    const shapes = [
+      // .then((m) => m.App), whether the import is inline or ref-cached.
+      // A plugin export is capitalized, which keeps a data-shaped
+      // `.then((r) => r.rows)` out of the match.
+      /\.then\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.[A-Z]\w*/,
+      // return (await import('@capacitor/app')).App
+      new RegExp(String.raw`(?:return|=>)\s*\(\s*await\s+import\(\s*${plugin}\s*\)\s*\)\.\w+`),
+    ];
+    // const { App } = await import('@capacitor/app'); ... return App;
+    const returnsBinding = (code: string) =>
+      [
+        ...code.matchAll(
+          new RegExp(String.raw`const\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*${plugin}\s*\)`, 'g'),
+        ),
+      ]
+        .flatMap((m) => m[1].split(',').map((part) => part.split(':').pop()!.trim()))
+        .filter(Boolean)
+        .some((binding) => new RegExp(String.raw`return\s+${binding}\s*;`).test(code));
+
+    expect(
+      codeFiles()
+        .filter(([, code]) => shapes.some((s) => s.test(code)) || returnsBinding(code))
+        .map(([rel]) => rel),
+    ).toEqual([]);
+  });
+
+  it('Server queries: no inline queryKey arrays outside the key factory', () => {
+    expect(offenders(/queryKey:\s*\[/, (f) => f.startsWith('lib/query/'))).toEqual([]);
+  });
+
+  it('Service boundary: no service statically imports a store', () => {
+    // Type-only imports are erased and reach no store at runtime; the gate in
+    // no-circular-deps.test.ts skips them for the same reason.
+    expect(
+      offenders(
+        /^import\s+(?!type\b)[^;]*?from\s+['"][^'"]*\/stores\//m,
+        (f) => !f.startsWith('services/'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('Stores: no whole-store subscription', () => {
+    // `useXStore()` with no selector re-renders on every store write. The
+    // contract's sanctioned shape is a selector per field (useShallow for
+    // several); the count was zero when this landed, so zero is the number.
+    expect(offenders(/\buse[A-Z]\w*Store\(\)/)).toEqual([]);
+  });
+
+  it('Polling: no literal refresh interval outside the bandwidth hook', () => {
+    // Users tune every interval through useBandwidthSettings; a literal
+    // 30000 in a component is a bug even though it works (Polling contract).
+    // Two seconds and up counts as a refresh. Faster literals are display
+    // ticks (an elapsed-seconds counter runs at 1000) and cost no bandwidth.
+    const literalMs = '(?:[2-9]_?\\d{3}|\\d{2,}_?\\d{3})';
+    expect(
+      offenders(new RegExp(`\\b(?:refetchInterval|staleTime)\\s*:\\s*${literalMs}|\\bsetInterval\\([^;]*?,\\s*${literalMs}\\s*\\)`), (f) =>
+        f.startsWith('hooks/useBandwidthSettings'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('Date and time: no literal date-fns pattern in a component or page', () => {
+    // Rendering goes through useDateTimeFormat / formatAppDate so the user's
+    // locale and 12/24-hour choice apply everywhere. A `format(d, 'yyyy-MM-dd')`
+    // in a component bypasses both.
+    expect(
+      offenders(/\bformat\([^;\n]*?,\s*['"][^'"]*(?:yyyy|MM|dd|HH|mm|ss)/, (f) =>
+        !/^(components|pages)\//.test(f),
+      ),
+    ).toEqual([]);
+  });
+
+  it('Settings: no server-scoped key read off useCurrentProfile() settings', () => {
+    // With an aggregate selected, useCurrentProfile() is the aggregate's own
+    // bucket, so a server-scoped key read there ignores the owning server's
+    // value. Read it from useProfileById(ownerProfileId) instead. The Settings
+    // page edits these keys and is exempt; its writers are its own contract.
+    const keys = SERVER_SCOPED_SETTINGS.join('|');
+    const readsServerKey = (code: string) =>
+      [...code.matchAll(/\{([^}]*)\}\s*=\s*useCurrentProfile\(\)/g)]
+        .map((m) => /\bsettings\s*(?::\s*(\w+))?/.exec(m[1]))
+        .filter((m): m is RegExpExecArray => m !== null)
+        .map((m) => m[1] ?? 'settings')
+        .some((name) =>
+          new RegExp(
+            String.raw`\b${name}\??\.(?:${keys})\b|\{[^}]*\b(?:${keys})\b[^}]*\}\s*=\s*${name}\b`,
+          ).test(code),
+        ) || new RegExp(String.raw`useCurrentProfile\(\)\.settings\??\.(?:${keys})\b`).test(code);
+    expect(
+      codeFiles()
+        .filter(
+          ([rel, code]) =>
+            !rel.startsWith('components/settings/') && rel !== 'pages/Settings.tsx' && readsServerKey(code),
+        )
+        .map(([rel]) => rel),
+    ).toEqual([]);
+  });
+
+  it('Error handling: abort checks go through isAbortError', () => {
+    // DOMException does not extend Error in browsers and an abort can arrive
+    // wrapped; the helper checks the name, which is the part that holds.
+    expect(offenders(/instanceof\s+DOMException/, (f) => f === 'lib/is-abort-error.ts')).toEqual([]);
   });
 });
 
@@ -242,9 +524,9 @@ describe('Sessions contract', () => {
   it('ApiClient is constructed only in sanctioned files', () => {
     const offenders = srcFiles().filter(
       (f) =>
-        !SANCTIONED.some((ok) => f.endsWith(ok)) &&
+        !SANCTIONED.some((ok) => srcRelativePath(f).endsWith(ok)) &&
         !f.includes('__tests__') &&
-        !f.endsWith('api/client.ts') &&
+        !srcRelativePath(f).endsWith('api/client.ts') &&
         /\bcreate(?:Store)?ApiClient\s*\(/.test(read(f)),
     );
     expect(offenders).toEqual([]);
@@ -270,7 +552,7 @@ describe('Sessions contract', () => {
         (read(f).includes("'__all_profiles__'") ||
           read(f).includes("'__probe__'") ||
           /['"`]__virtual_/.test(read(f))) &&
-        !f.endsWith('api/types.ts'),
+        !srcRelativePath(f).endsWith('api/types.ts'),
     );
     expect(offenders).toEqual([]);
   });
@@ -278,7 +560,7 @@ describe('Sessions contract', () => {
   it('stores/auth.ts never statically imports services/sessions.ts', () => {
     // sessions.ts injects a gate instead (see its file header) precisely to
     // avoid this cycle; a static import here would reintroduce it.
-    const authFile = srcFiles().find((f) => f.endsWith('stores/auth.ts'))!;
+    const authFile = srcFiles().find((f) => srcRelativePath(f).endsWith('stores/auth.ts'))!;
     expect(/from\s+['"][^'"]*services\/sessions['"]/.test(read(authFile))).toBe(false);
   });
 });
@@ -293,6 +575,87 @@ describe('Sessions contract', () => {
  * an Android 17 device: the toggle shows up default-denied, the app never asks
  * for it, and every LAN server times out (#350).
  */
+/**
+ * Native logging never passes through the Logging contract's sanitizer, which
+ * lives on the JS side. `agents/project/native.md` said of it "Nothing gates
+ * it, so it is on you", and M1 predicts what happens next: the rule has now
+ * been broken on both platforms (#307 on Android, the iOS extension since).
+ *
+ * The check is a heuristic, deliberately. It strips string literals so a
+ * static message mentioning "URL" is not a hit, then looks for a risky
+ * identifier among what is left, which is the arguments. It will occasionally
+ * flag something harmless. That is the point: every hit has to carry a written
+ * `// log-safe:` reason, so the decision is recorded next to the code instead
+ * of being rediscovered by the next review.
+ */
+describe('Native contract: no bridge URL or raw error in a native log', () => {
+  const NATIVE_ROOTS = ['app/ios/App', 'app/android/app/src/main/java'];
+  const SKIP_DIRS = ['DerivedData', 'Pods', 'build'];
+  const LOG_CALL = /(NSLog|os_log|CAPLog\.print|Log\.[dewiv])\s*\(/;
+  const RISKY = /\b(url|uri|absoluteString|getMessage\(\)|localizedDescription)\b/i;
+  const STRING_LITERAL = /"(?:[^"\\]|\\.)*"/g;
+  const EXCUSED = /\/\/\s*log-safe:/;
+
+  const nativeSources = (): string[] => {
+    const out: string[] = [];
+    const walk = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          if (SKIP_DIRS.includes(entry.name)) continue;
+          walk(path.join(dir, entry.name));
+        } else if (/\.(swift|java)$/.test(entry.name)) {
+          out.push(path.join(dir, entry.name));
+        }
+      }
+    };
+    for (const root of NATIVE_ROOTS) walk(path.join(repoRoot, root));
+    return out;
+  };
+
+  it('finds native sources to scan at all', () => {
+    // Without this the suite passes by scanning nothing after any path move.
+    expect(nativeSources().length).toBeGreaterThan(5);
+  });
+
+  it('every logged URL or raw error carries a written log-safe reason', () => {
+    const offenders: string[] = [];
+    for (const file of nativeSources()) {
+      const lines = read(file).split('\n');
+      lines.forEach((line, i) => {
+        if (!LOG_CALL.test(line)) return;
+        if (!RISKY.test(line.replace(STRING_LITERAL, '""'))) return;
+        if (EXCUSED.test(line) || (i > 0 && EXCUSED.test(lines[i - 1]))) return;
+        offenders.push(`${path.relative(repoRoot, file)}:${i + 1} ${line.trim().slice(0, 90)}`);
+      });
+    }
+    expect(
+      offenders,
+      `native log of a URL or raw error with no // log-safe: reason:\n${offenders.join('\n')}`,
+    ).toEqual([]);
+  });
+});
+
+describe('Native contract: iOS cookie jar stays empty', () => {
+  it('AppDelegate refuses cookies, so Capacitor cannot flood the WebKit networking process', () => {
+    // Capacitor's iOS HTTP plugin runs setCookiesFromResponse on every single
+    // response, and that ends in syncCookiesToWebView(): a loop over the whole
+    // shared cookie jar that pushes one WKHTTPCookieStore.setCookie IPC message
+    // per cookie held. ZoneMinder sets ZMSESSID on every reply, so the jar fills
+    // and each later response re-pushes all of it. A montage of monitors makes
+    // one event-count request per tile, which queued 129 of those messages at
+    // the networking process - the same process that serves every <img> MJPEG
+    // load ("Too many messages (129) in the queue to remote PID ... most common:
+    // 129 WebCookieManager_SetCookie messages", refs #507). Android has no such
+    // path: its CookieManager is in-process, which is why only iOS showed this.
+    // The plugin exposes no flag to turn the sync off. Refusing cookies at the
+    // jar leaves that loop nothing to iterate. The app reads no cookie anywhere
+    // and authenticates with a token in the query string.
+    const source = read(path.join(repoRoot, 'app/ios/App/App/AppDelegate.swift'));
+    expect(source).toMatch(/HTTPCookieStorage\.shared\.cookieAcceptPolicy\s*=\s*\.never/);
+  });
+});
+
 describe('Native contract: Android local network permission', () => {
   it('declares ACCESS_LOCAL_NETWORK only once targetSdk requires it', () => {
     const androidDir = path.join(repoRoot, 'app/android');
@@ -314,6 +677,42 @@ describe('Native contract: Android local network permission', () => {
     expect(
       sourceText.includes('ACCESS_LOCAL_NETWORK'),
       'targetSdk 37+ needs a runtime permission request in app code',
+    ).toBe(true);
+  });
+});
+
+describe('Native contract: Android push notifications have a status-bar icon', () => {
+  it('ships the ic_stat_notification drawable the event server names, and defaults to it', () => {
+    // zmeventnotification sends android.notification.icon = "ic_stat_notification"
+    // on every push. Without that drawable Android draws the launcher icon's
+    // silhouette, a blank white circle (refs #540).
+    const mainDir = path.join(repoRoot, 'app/android/app/src/main');
+    const icon = read(path.join(mainDir, 'res/drawable/ic_stat_notification.xml'));
+    expect(icon).toMatch(/<vector[\s>]/);
+
+    const manifest = read(path.join(mainDir, 'AndroidManifest.xml'));
+    expect(manifest).toMatch(
+      /android:name="com\.google\.firebase\.messaging\.default_notification_icon"\s+android:resource="@drawable\/ic_stat_notification"/,
+    );
+  });
+});
+
+describe('Native contract: R8 keeps Capacitor plugin metadata', () => {
+  it('does not optimize the release build without keeping PluginHandle', () => {
+    const androidDir = path.join(repoRoot, 'app/android');
+    const gradle = read(path.join(androidDir, 'app/build.gradle'));
+    const optimizing = /getDefaultProguardFile\('proguard-android-optimize\.txt'\)/.test(gradle);
+    if (!optimizing) return;
+
+    // -optimize drops -dontoptimize, and R8's field optimization then deletes
+    // PluginHandle.pluginAnnotation, so getPluginAnnotation() returns null and
+    // every Capacitor permission check NPEs in Bridge.getPermissionStates.
+    // That shipped in 2.2.1 and crashed the app on open. Optimizing
+    // again is fine, but only with the reflective metadata kept.
+    const rules = read(path.join(androidDir, 'app/proguard-rules.pro'));
+    expect(
+      /-keepclassmembers class com\.getcapacitor\.PluginHandle/.test(rules),
+      'proguard-android-optimize.txt needs a keep rule for com.getcapacitor.PluginHandle members',
     ).toBe(true);
   });
 });

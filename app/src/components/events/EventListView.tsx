@@ -13,11 +13,12 @@ import { type EventFilters } from '../../api/events';
 import { getPortalUrlForMonitor, getServerMapVersion, subscribeServerMap } from '../../lib/zm/server-resolver';
 import { buildThumbnailChain, eventHasAlarmFrame } from '../../lib/event/thumbnail-chain';
 import { buildMonitorMap, calculateThumbnailDimensions, EVENT_GRID_CONSTANTS, getMonitorDimensions } from '../../lib/event/event-utils';
-import { useCurrentProfile, useProfileById } from '../../hooks/useCurrentProfile';
+import { groupByOwningProfile } from '../../lib/profile/profile-sections';
+import { ProfileSectionList } from '../profiles/ProfileSectionList';
+import { useProfileById } from '../../hooks/useCurrentProfile';
 import { useFreshAccessToken } from '../../hooks/useFreshAccessToken';
 import { resolveMinStreamingPort } from '../../lib/monitor/multiport';
 import type { EventData, Monitor, ProfileId, Tag } from '../../api/types';
-import type { ThumbnailFallbackEntry } from '../../stores/settings';
 import { scopedEventKey } from '../../lib/event/scoped-event-key';
 import { DEFAULT_BACKEND } from '../../api/types';
 
@@ -30,7 +31,8 @@ interface EventListViewProps {
   /** All mode only: monitors carry their owning profileId so a colliding
    *  numeric id across two servers doesn't collapse into one map entry. */
   monitors: Array<{ Monitor: Monitor; profileId?: ProfileId }>;
-  thumbnailFit: 'contain' | 'cover' | 'none' | 'scale-down';
+  /** Off hides the text drawn over each thumbnail (refs #525). */
+  showThumbnailLabels: boolean;
   /** Default portal URL/token, used in single mode or for an item with no profileId. */
   portalUrl: string;
   accessToken?: string;
@@ -43,6 +45,10 @@ interface EventListViewProps {
   eventTagMap?: Map<string, Tag[]>;
   eventFilters?: EventFilters;
   minStreamingPort?: number;
+  /** Aggregate only: the aggregate's own id sections the list by owning
+   *  server instead of one time-ordered stream; undefined leaves it flat
+   *  (refs #501). The id also scopes each section's collapse state. */
+  groupByScopeId?: ProfileId;
 }
 
 // Helper to render a single event item
@@ -51,23 +57,21 @@ interface EventListViewProps {
 const EventItem = memo(function EventItem({
   event,
   monitorMap,
-  thumbnailFit,
+  showThumbnailLabels,
   portalUrl,
   accessToken,
   eventTagMap,
   eventFilters,
   minStreamingPort,
-  thumbnailChain,
 }: {
   event: ScopedEventItem;
   monitorMap: Map<string, Monitor>;
-  thumbnailFit: 'contain' | 'cover' | 'none' | 'scale-down';
+  showThumbnailLabels: boolean;
   portalUrl: string;
   accessToken?: string;
   eventTagMap?: Map<string, Tag[]>;
   eventFilters?: EventFilters;
   minStreamingPort?: number;
-  thumbnailChain: ThumbnailFallbackEntry[];
 }) {
   const { Event, profileId, profileChip } = event;
 
@@ -114,7 +118,7 @@ const EventItem = memo(function EventItem({
   // O(monitors) find() over the full monitors array.
   const eventPortalUrl = getPortalUrlForMonitor(monitorData?.ServerId, effectivePortalUrl, profileId);
   const eventBackend = ownerProfile?.backend ?? DEFAULT_BACKEND;
-  const thumbnailUrls = buildThumbnailChain(eventBackend, eventPortalUrl, Event.Id, thumbnailChain, {
+  const thumbnailUrls = buildThumbnailChain(eventBackend, eventPortalUrl, Event.Id, ownerSettings.thumbnailFallbackChain, {
     token: effectiveAccessToken,
     width: thumbnailWidth,
     height: thumbnailHeight,
@@ -125,7 +129,7 @@ const EventItem = memo(function EventItem({
 
   // Full-size image chain used by the desktop hover preview. No width/height
   // is passed so ZM returns the original image, which the view scales down.
-  const largeThumbnailUrls = buildThumbnailChain(eventBackend, eventPortalUrl, Event.Id, thumbnailChain, {
+  const largeThumbnailUrls = buildThumbnailChain(eventBackend, eventPortalUrl, Event.Id, ownerSettings.thumbnailFallbackChain, {
     token: effectiveAccessToken,
     minStreamingPort: effectiveMinStreamingPort,
     monitorId: Event.MonitorId,
@@ -141,9 +145,10 @@ const EventItem = memo(function EventItem({
         monitorName={monitorName}
         profileId={profileId}
         profileChip={profileChip}
+        monitorServerId={monitorData?.ServerId}
         thumbnailUrls={thumbnailUrls}
         largeThumbnailUrls={largeThumbnailUrls}
-        objectFit={thumbnailFit}
+        showThumbnailLabels={showThumbnailLabels}
         thumbnailWidth={thumbnailWidth}
         thumbnailHeight={thumbnailHeight}
         tags={eventTagMap?.get(scopedEventKey(profileId, Event.Id))}
@@ -156,7 +161,7 @@ const EventItem = memo(function EventItem({
 export const EventListView = ({
   events,
   monitors,
-  thumbnailFit,
+  showThumbnailLabels,
   portalUrl,
   accessToken,
   batchSize,
@@ -166,10 +171,9 @@ export const EventListView = ({
   eventTagMap,
   eventFilters,
   minStreamingPort,
+  groupByScopeId,
 }: EventListViewProps) => {
   const { t } = useTranslation();
-  const { settings } = useCurrentProfile();
-  const thumbnailChain = settings.thumbnailFallbackChain;
 
   // id -> Monitor lookup, rebuilt only when the monitors array reference
   // changes. Replaces a monitors.find() per event per render (O(events x
@@ -215,23 +219,38 @@ export const EventListView = ({
     </div>
   ) : null;
 
+  const renderEvent = (event: ScopedEventItem) => (
+    <EventItem
+      key={scopedEventKey(event.profileId, event.Event.Id)}
+      event={event}
+      monitorMap={monitorMap}
+      showThumbnailLabels={showThumbnailLabels}
+      portalUrl={portalUrl}
+      accessToken={accessToken}
+      eventTagMap={eventTagMap}
+      eventFilters={eventFilters}
+      minStreamingPort={minStreamingPort}
+    />
+  );
+
+  // One section per owning server, in first-seen order; the count header and
+  // Load More stay one per view so paging is unchanged (refs #501).
+  const sections = groupByScopeId ? groupByOwningProfile(events) : null;
+
   return (
     <div className="min-h-0" data-testid="event-list">
       {header}
-      {events.map((event) => (
-        <EventItem
-          key={scopedEventKey(event.profileId, event.Event.Id)}
-          event={event}
-          monitorMap={monitorMap}
-          thumbnailFit={thumbnailFit}
-          portalUrl={portalUrl}
-          accessToken={accessToken}
-          eventTagMap={eventTagMap}
-          eventFilters={eventFilters}
-          minStreamingPort={minStreamingPort}
-          thumbnailChain={thumbnailChain}
+      {sections && groupByScopeId ? (
+        <ProfileSectionList
+          sections={sections}
+          surface="events-group"
+          scopeId={groupByScopeId}
+          className="space-y-2"
+          renderItems={(items) => <>{items.map(renderEvent)}</>}
         />
-      ))}
+      ) : (
+        events.map(renderEvent)
+      )}
       {footer}
     </div>
   );

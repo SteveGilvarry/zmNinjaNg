@@ -46,7 +46,7 @@ import { getEvents, deleteEvent, getMonitorEventsSince } from '../events';
 import { getGroups } from '../groups';
 import { changeState } from '../states';
 import { getTags } from '../tags';
-import { getServers } from '../server';
+import { getServers, getLatestServerStat, getStorageEventCount } from '../server';
 import { fetchAccountPermissions } from '../users';
 
 const profileId = asProfileId('p1');
@@ -128,6 +128,18 @@ const CASES: Array<{
     call: (c) => getServers(c),
     legacy: () => vi.mocked(legacyServer.getServers),
     v3: () => vi.mocked(v3Server.getServers),
+  },
+  {
+    name: 'server.getLatestServerStat',
+    call: (c) => getLatestServerStat(c, '2026-06-09 09:00:00', '0'),
+    legacy: () => vi.mocked(legacyServer.getLatestServerStat),
+    v3: () => vi.mocked(v3Server.getLatestServerStat),
+  },
+  {
+    name: 'server.getStorageEventCount',
+    call: (c) => getStorageEventCount(c, '1'),
+    legacy: () => vi.mocked(legacyServer.getStorageEventCount),
+    v3: () => vi.mocked(v3Server.getStorageEventCount),
   },
   {
     name: 'users.fetchAccountPermissions',

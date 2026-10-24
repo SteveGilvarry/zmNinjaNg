@@ -34,8 +34,8 @@
  * the call site) and passes it through.
  */
 
-import { useCallback } from 'react';
-import { useQueries, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { useCallback, useRef } from 'react';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { getEvents } from '../api/events';
 import type { EventFilters } from '../api/events';
 import { getSession } from '../services/sessions';
@@ -46,7 +46,7 @@ import { staggeredRefetchInterval } from '../lib/query/stagger-interval';
 import { eventInstant } from '../lib/event/event-instant';
 import { formatForServerInTz, resolveProfileTimezone } from '../lib/time';
 import type { Scoped, ProfileError } from '../api/scoped-types';
-import type { EventData, ProfileId } from '../api/types';
+import type { EventData, EventsResponse, ProfileId } from '../api/types';
 
 /**
  * Resolves the comma-joined `monitorId` filter down to the ids one profile
@@ -71,6 +71,31 @@ export function resolveOwnMonitorIds(monitorId: string | undefined, profileId: P
     return token.slice(0, sep) === profileId ? [token.slice(sep + 1)] : [];
   });
   return owned.length > 0 ? owned.join(',') : undefined;
+}
+
+/**
+ * One profile's share of the id-shaped filters.
+ *
+ * `monitorId` and `eventIds` interact: a profile that owns NONE of the
+ * selected composite monitor tokens must contribute zero events, but
+ * resolveOwnMonitorIds can only say "no monitor filter" there, which
+ * ZoneMinder reads as "every monitor". The impossible `eventIds: []` filter
+ * is what actually makes it match nothing - getEvents short-circuits an
+ * empty id set to an empty response, the same shape favoritesOnly relies on
+ * for a profile with no favorites of its own (refs #337).
+ *
+ * Exported so the Nearby panel's Filtered scope narrows the Events page query
+ * to one server exactly the way this hook does (refs #534).
+ */
+export function ownFilterIds(
+  profileId: ProfileId,
+  monitorId: string | undefined,
+  favoritesOnly: boolean | undefined,
+  favorites: string[] | undefined
+): { monitorId: string | undefined; eventIds: string[] | undefined } {
+  const ownMonitorId = resolveOwnMonitorIds(monitorId, profileId);
+  if (monitorId && ownMonitorId === undefined) return { monitorId: undefined, eventIds: [] };
+  return { monitorId: ownMonitorId, eventIds: favoritesOnly ? (favorites ?? []) : undefined };
 }
 
 export interface UseScopedEventsOptions {
@@ -143,30 +168,16 @@ export function useScopedEvents(options: UseScopedEventsOptions): UseScopedEvent
   // not a per-profile derived array, so an untouched profile's entry stays
   // reference-stable across renders).
   const profileFavorites = useEventFavoritesStore((s) => s.profileFavorites);
+  // Each profile's last real page. useQueries builds a fresh observer for a
+  // new key, so keepPreviousData has nothing to keep once the key changes
+  // (a refreshed quick range, Load More) - without this the list blanks to
+  // skeletons until the new page lands (refs #556).
+  const lastPage = useRef(new Map<ProfileId, EventsResponse>());
 
-  /**
-   * One profile's share of the id-shaped filters.
-   *
-   * `monitorId` and `eventIds` interact: a profile that owns NONE of the
-   * selected composite monitor tokens must contribute zero events, but
-   * resolveOwnMonitorIds can only say "no monitor filter" there, which
-   * ZoneMinder reads as "every monitor". The impossible `eventIds: []` filter
-   * is what actually makes it match nothing - getEvents short-circuits an
-   * empty id set to an empty response, the same shape favoritesOnly relies on
-   * for a profile with no favorites of its own (refs #337).
-   *
-   * Shared by the fan-out and both refetch paths so the query key they
-   * compute is byte-identical to the one that ran.
-   */
-  const ownFilterIds = useCallback(
-    (profileId: ProfileId): { monitorId: string | undefined; eventIds: string[] | undefined } => {
-      const ownMonitorId = resolveOwnMonitorIds(monitorId, profileId);
-      if (monitorId && ownMonitorId === undefined) return { monitorId: undefined, eventIds: [] };
-      return {
-        monitorId: ownMonitorId,
-        eventIds: favoritesOnly ? (profileFavorites[profileId] ?? []) : undefined,
-      };
-    },
+  // Shared by the fan-out and both refetch paths so the query key they
+  // compute is byte-identical to the one that ran.
+  const profileFilterIds = useCallback(
+    (profileId: ProfileId) => ownFilterIds(profileId, monitorId, favoritesOnly, profileFavorites[profileId]),
     [monitorId, favoritesOnly, profileFavorites]
   );
 
@@ -177,7 +188,7 @@ export function useScopedEvents(options: UseScopedEventsOptions): UseScopedEvent
   // array identities even when the underlying data hasn't changed).
   const { events, errors, isLoading, isFetching, totalCount, totalCountByProfile } = useQueries({
     queries: profiles.map((p, i) => {
-      const { monitorId: ownMonitorId, eventIds } = ownFilterIds(p.id);
+      const { monitorId: ownMonitorId, eventIds } = profileFilterIds(p.id);
       const tagIds = tagIdsByProfile?.[p.id];
       return {
         queryKey: queryKeys.eventsList(p.id, filters, limit, ownMonitorId, isGroupFilterActive, eventIds, tagIds),
@@ -208,10 +219,10 @@ export function useScopedEvents(options: UseScopedEventsOptions): UseScopedEvent
         // the same concurrent fan-out; cert pinning order across profiles is
         // best-effort, not guaranteed (refs #337, W8).
         enabled: enabled ?? true,
-        // Keeps showing a profile's previous page while fetching the next one
-        // (pagination "Load More") instead of flashing empty - matches the
-        // Events page's old single-query behavior exactly.
-        placeholderData: keepPreviousData,
+        // Keeps showing a profile's previous page while a new key fetches
+        // instead of flashing empty - matches the Events page's old
+        // single-query behavior.
+        placeholderData: (prev: EventsResponse | undefined) => prev ?? lastPage.current.get(p.id),
         // Opt-in only - see the module doc comment: undefined means no polling,
         // and must stay undefined rather than accidentally turning into one via
         // staggering. When a caller does pass a base interval, stagger it the
@@ -239,6 +250,7 @@ export function useScopedEvents(options: UseScopedEventsOptions): UseScopedEvent
         if (!q) return;
         if (q.data) {
           anyHasData = true;
+          if (!q.isPlaceholderData) lastPage.current.set(p.id, q.data);
           for (const item of q.data.events) {
             events.push({ profileId: p.id, profileName: p.name, item });
           }
@@ -282,11 +294,11 @@ export function useScopedEvents(options: UseScopedEventsOptions): UseScopedEvent
   const refetchProfile = useCallback(
     (id: ProfileId): void => {
       void queryClient.refetchQueries({
-        queryKey: queryKeys.eventsList(id, filters, limit, ownFilterIds(id).monitorId, isGroupFilterActive, ownFilterIds(id).eventIds, tagIdsByProfile?.[id]),
+        queryKey: queryKeys.eventsList(id, filters, limit, profileFilterIds(id).monitorId, isGroupFilterActive, profileFilterIds(id).eventIds, tagIdsByProfile?.[id]),
         exact: true,
       });
     },
-    [queryClient, filters, limit, isGroupFilterActive, ownFilterIds, tagIdsByProfile]
+    [queryClient, filters, limit, isGroupFilterActive, profileFilterIds, tagIdsByProfile]
   );
 
   // Refetches every profile in scope and resolves once they've all settled -
@@ -296,12 +308,12 @@ export function useScopedEvents(options: UseScopedEventsOptions): UseScopedEvent
     await Promise.all(
       profiles.map((p) =>
         queryClient.refetchQueries({
-          queryKey: queryKeys.eventsList(p.id, filters, limit, ownFilterIds(p.id).monitorId, isGroupFilterActive, ownFilterIds(p.id).eventIds, tagIdsByProfile?.[p.id]),
+          queryKey: queryKeys.eventsList(p.id, filters, limit, profileFilterIds(p.id).monitorId, isGroupFilterActive, profileFilterIds(p.id).eventIds, tagIdsByProfile?.[p.id]),
           exact: true,
         })
       )
     );
-  }, [queryClient, profiles, filters, limit, isGroupFilterActive, ownFilterIds, tagIdsByProfile]);
+  }, [queryClient, profiles, filters, limit, isGroupFilterActive, profileFilterIds, tagIdsByProfile]);
 
   return { events, errors, isLoading, isFetching, totalCount, totalCountByProfile, refetchProfile, refetchAll };
 }

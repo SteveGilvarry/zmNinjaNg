@@ -18,8 +18,41 @@
  */
 import type { AssistantMessage, AssistantProvider, AssistantStatus, TraceEntry } from './types';
 import { sanitizeModelText } from './sanitize';
+import { log, LogLevel } from '../logger';
+import { isAbortError } from '../is-abort-error';
+import { buildContextualQuestion, type ParseContext } from './parse-context';
+
+export { buildContextualQuestion, prevTurnFromThread, type ParseContext, type PrevTurn } from './parse-context';
 
 export type RequestKind = 'zoneminder' | 'chat' | 'action';
+
+/** What the events/monitors/server question is about; `other` falls back to
+ *  the free tool loop (refs #432). */
+export type QuerySubject = 'events' | 'monitors' | 'server' | 'groups' | 'other';
+
+const QUERY_SUBJECTS: readonly QuerySubject[] = ['events', 'monitors', 'server', 'groups', 'other'];
+
+/** What one triage round decided (refs #432, #438): the request kind and
+ *  the ROUTING slots, each validated here and absent rather than guessed.
+ *  Camera coverage is deliberately not part of this round any more: judged
+ *  inside this consolidated prompt it failed live and every rewording
+ *  rotated the failures; the dedicated coverage call (monitor-stage.ts)
+ *  measures 8/8 on the same cases. One question per judgment. */
+export interface TriageVerdict {
+  kind: RequestKind;
+  /** The latest message continues the earlier exchange (refs #446): ONE
+   *  explicit judgment, decoded before every other field, and the only
+   *  thing that lets any context reach the coverage and time calls. */
+  continues?: boolean;
+  subject?: QuerySubject;
+  /** Recorded labels the question asks about ("folks" -> person). */
+  objects?: string[];
+  /** Time phrases copied verbatim from the question (refs #434), for the
+   *  timeframe stage to union with its own scan; provenance and
+   *  interpretation stay there. Absent without a roster. */
+  when?: string[];
+}
+
 
 /** Model-facing (rule 5 exempt): never rendered, only matched below.
  *
@@ -60,7 +93,7 @@ export type RequestKind = 'zoneminder' | 'chat' | 'action';
  *  constrained JSON. Editing the existing list instead costs no length and
  *  measured 34/36. Add nothing here without re-running `prompt-eval.mts
  *  triage`. */
-const triagePromptLines = (servers: readonly string[]): string[] => [
+const triagePromptLines = (servers: readonly string[], monitors: readonly string[], labels: readonly string[]): string[] => [
   'You classify one user message for a ZoneMinder security-camera app. Reply with EXACTLY one word.',
   '',
   'Decide by WHAT THE USER WANTS DONE and WHAT IT CONCERNS, whatever language the message is in:',
@@ -72,7 +105,10 @@ const triagePromptLines = (servers: readonly string[]): string[] => [
   '  cameras, monitors, events, detections, recordings, activity, or server health, or to be taken to a',
   '  screen in the app. Questions and commands alike, in any language: "summarize <any period>",',
   '  "what happened <any period>", "how many <thing> came <any period>", "did anyone come by",',
-  '  "show me <camera>".',
+  '  "show me <camera>". A message that mixes a greeting or small talk with such a question is',
+  '  still ZONEMINDER: any part asking about their place decides. A status question about a period',
+  '  with no other topic ("how is today looking", "how are things", "anything happening?") is',
+  '  ZONEMINDER too: in this app it asks what the cameras saw.',
   // Refs #337, observed live: "compare warehouse and cabin" classified CHAT, and
   // the tool-less turn answered it with a greeting. The names of the user's
   // own servers are the one piece of context that decides such a message, and
@@ -87,13 +123,42 @@ const triagePromptLines = (servers: readonly string[]): string[] => [
   'CHAT - anything NOT about this system: greetings, thanks, small talk, questions about you, general',
   '  knowledge, or summarizing something that is not this system\'s activity.',
   '',
-  'Reply with one word: ZONEMINDER, ACTION, or CHAT.',
+  // The routing parse block (refs #432, #438), appended only when the
+  // caller has a roster (a configured install), so the roster-less prompt
+  // stays byte-identical to what the eval harness scores. Subject, objects,
+  // and the verbatim time phrases are all enums or copies; the place and
+  // coverage judgment lives in its own focused call (monitor-stage.ts),
+  // where the same model measures 8/8 on the cases this consolidated
+  // prompt failed.
+  ...(monitors.length > 0
+    ? [
+        ...(labels.length > 0 ? [`Detected object labels on this installation: ${labels.join(', ')}.`] : []),
+        '"continues" comes first: true ONLY when the LATEST message cannot be understood without the',
+        'earlier context (a bare "yes", "do it", "what about ..."). A message that is a complete question',
+        'by itself - naming its own place, time, or subject - is false, even on the same topic; and it is',
+        'always false when no earlier question is shown.',
+        'Also fill these fields about the message, judged by meaning in any language:',
+        '"subject": what the message asks about. events - what happened, who or what came by, was seen,',
+        "detected, or counted. monitors - the camera list or a camera's state. server - health or whether",
+        'the system is up. groups - monitor groups. other - anything else.',
+        ...(labels.length > 0
+          ? [
+              '"objects": every listed label the message asks about, judged by meaning ("folks" or "Leute" mean',
+              'person, "vehicles" means car and truck); [] when it asks about no particular thing - a summary,',
+              'recap, "how busy", or "what happened" question names none.',
+            ]
+          : []),
+        '',
+        `Reply with "kind" (ZONEMINDER, ACTION, or CHAT), "subject"${labels.length > 0 ? ', and "objects"' : ''}.`,
+      ]
+    : ['Reply with one word: ZONEMINDER, ACTION, or CHAT.']),
 ];
 
-/** The classifier's prompt for a turn covering `servers`. Fewer than two names
- *  it identically to the string this file has always sent. */
-function buildTriagePrompt(servers: readonly string[]): string {
-  return triagePromptLines(servers).join('\n');
+/** The classifier's prompt for a turn covering `servers`, extended with the
+ *  parse block when `monitors` has a roster (refs #427, #432). With neither,
+ *  it is identical to the string this file has always sent. */
+function buildTriagePrompt(servers: readonly string[], monitors: readonly string[] = [], labels: readonly string[] = []): string {
+  return triagePromptLines(servers, monitors, labels).join('\n');
 }
 
 const TRIAGE_PROMPT = buildTriagePrompt([]);
@@ -108,6 +173,26 @@ export const TRIAGE_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+/** TRIAGE_SCHEMA, plus the parse slots when a roster exists (refs #427,
+ *  #432): array enums of the REAL monitor names and recorded labels, so a
+ *  constrained backend physically cannot reply with a camera or label that
+ *  does not exist. With no roster it is exactly TRIAGE_SCHEMA. */
+export function buildTriageSchema(monitors: readonly string[], labels: readonly string[] = []): Record<string, unknown> {
+  if (monitors.length === 0) return TRIAGE_SCHEMA as unknown as Record<string, unknown>;
+  return {
+    type: 'object',
+    properties: {
+      // Decoded first (refs #446): relatedness is one explicit judgment.
+      continues: { type: 'boolean' },
+      kind: { type: 'string', enum: ['ZONEMINDER', 'ACTION', 'CHAT'] },
+      subject: { type: 'string', enum: [...QUERY_SUBJECTS] },
+      ...(labels.length > 0 ? { objects: { type: 'array', items: { type: 'string', enum: [...labels] } } } : {}),
+    },
+    required: ['continues', 'kind', 'subject', ...(labels.length > 0 ? ['objects'] : [])],
+    additionalProperties: false,
+  };
+}
+
 /** A schema-constrained backend replies `{"kind":"CHAT"}`; that is read
  *  first. Everything else is matched loosely on purpose: a small model asked
  *  for one word still says "CHAT." or `{"answer":"CHAT"}` (the on-device
@@ -120,6 +205,13 @@ export const TRIAGE_SCHEMA = {
  *  sends. Not used elsewhere. */
 export const TRIAGE_PROMPT_FOR_EVAL = TRIAGE_PROMPT;
 
+/** The roster-extended prompt for the eval harness (prompt-eval.mts parse
+ *  stage), so the parse is scored on exactly what production sends
+ *  (refs #427, #432). Not used elsewhere. */
+export function buildTriagePromptForEval(monitors: readonly string[], labels: readonly string[] = []): string {
+  return buildTriagePrompt([], monitors, labels);
+}
+
 export function parseRequestKind(reply: string): RequestKind {
   try {
     const kind = (JSON.parse(reply) as { kind?: unknown }).kind;
@@ -128,6 +220,39 @@ export function parseRequestKind(reply: string): RequestKind {
     // Not the constrained shape; fall through to the loose match.
   }
   return parseKindWord(reply);
+}
+
+/** The parse slots out of the same reply (refs #427, #430, #432), every one
+ *  derived in code and validated against the enums the schema promised. No
+ *  loose fallback on purpose: a wrong kind degrades to a recoverable
+ *  misroute, but a wrong slot becomes a system line or a planned tool call
+ *  asserting the wrong thing. Exported for the eval harness (prompt-eval.mts
+ *  parse stage), which must score exactly what production derives. */
+export function parseTriageSlots(
+  reply: string,
+  monitors: readonly string[],
+  labels: readonly string[] = [],
+): Omit<TriageVerdict, 'kind'> {
+  if (monitors.length === 0) return {};
+  let raw: { continues?: unknown; subject?: unknown; objects?: unknown };
+  try {
+    raw = JSON.parse(reply) as typeof raw;
+  } catch {
+    return {};
+  }
+  const slots: Omit<TriageVerdict, 'kind'> = {};
+  if (typeof raw.continues === 'boolean') slots.continues = raw.continues;
+  if (typeof raw.subject === 'string' && (QUERY_SUBJECTS as readonly string[]).includes(raw.subject)) {
+    slots.subject = raw.subject as QuerySubject;
+  }
+  if (labels.length > 0 && Array.isArray(raw.objects)) {
+    const objects = raw.objects.filter((o): o is string => typeof o === 'string' && labels.includes(o));
+    // Selecting the ENTIRE vocabulary is the objectType-creep signature
+    // (observed live on "how busy...", refs #436), and as a filter it
+    // silently EXCLUDES events with no detection at all: derive no filter.
+    slots.objects = labels.length > 1 && objects.length === labels.length ? [] : objects;
+  }
+  return slots;
 }
 
 function parseKindWord(text: string): RequestKind {
@@ -158,21 +283,43 @@ export async function classifyRequest(
    *  because a message that names one is about this system and nothing else
    *  here can tell the classifier that. */
   servers: readonly string[] = [],
-): Promise<RequestKind> {
+  /** Monitor names to parse place references against (refs #427, #432).
+   *  Empty skips the whole parse block: prompt and schema stay exactly what
+   *  this file always sent. */
+  monitors: readonly string[] = [],
+  /** Recorded object labels, so the parse can map "folks"/"Leute" onto the
+   *  install's own vocabulary (refs #432). Only used with a roster. */
+  objectLabels: readonly string[] = [],
+  /** The previous exchange, so follow-ups classify with their topic
+   *  (refs #440). */
+  context?: ParseContext,
+): Promise<TriageVerdict> {
   try {
     // `complete`, not `chat`: a classifier handed the tool catalog, the
     // few-shot block and the JSON output contract answers like an assistant
     // instead of returning a verdict. The schema constrains a backend that
     // can enforce it to `{"kind":"..."}`; the parser still accepts the loose
     // one-word reply from a backend that cannot.
-    const result = await provider.complete(buildTriagePrompt(servers), question, signal, TRIAGE_SCHEMA as unknown as Record<string, unknown>, onStatus);
+    const result = await provider.complete(buildTriagePrompt(servers, monitors, objectLabels), buildContextualQuestion(question, context), signal, buildTriageSchema(monitors, objectLabels), onStatus);
     if (result.exchange) {
       onTrace?.({ kind: 'exchange', exchange: { ...result.exchange, backend: `${result.exchange.backend} (triage)` } });
     }
-    return parseRequestKind(sanitizeModelText(result.text, 'triage'));
+    const text = sanitizeModelText(result.text, 'triage');
+    const slots = parseTriageSlots(text, monitors, objectLabels);
+    let kind = parseRequestKind(text);
+    // A CHAT verdict whose own slots say the message is about the system is
+    // self-contradictory (refs #440), and routing a real question to the
+    // tool-less lane is the worse failure: it fabricates. Code flips it.
+    if (kind === 'chat' && slots.subject !== undefined && slots.subject !== 'other') {
+      log.assistant('CHAT verdict contradicts its own subject; routing to the data lane', LogLevel.WARN, {
+        subject: slots.subject,
+      });
+      kind = 'zoneminder';
+    }
+    return { kind, ...slots };
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    return 'zoneminder';
+    if (isAbortError(error)) throw error;
+    return { kind: 'zoneminder' };
   }
 }
 
@@ -206,6 +353,13 @@ export const NO_TOOL_INSTRUCTIONS: Record<Exclude<RequestKind, 'zoneminder'>, st
     'yourself, and mention once that you are an AI assistant for the user\'s ZoneMinder system. A greeting,',
     'a thank you, or small talk gets one short warm reply. Never call a tool, and never invent any camera,',
     'event, or server information.',
+    // Observed live (refs #440): a misrouted follow-up got "the system is
+    // running smoothly... no recent events detected" - every clause invented,
+    // no tool had run. Same wording that measurably stopped this on the
+    // action lane (refs #270).
+    'Never say you will check, look up, or fetch anything, and never ask whether to: you cannot on this',
+    'turn - and never state any camera, event, or server condition, count, or status: no tool has run, so',
+    'you have retrieved nothing and have nothing to report.',
   ].join('\n'),
 };
 

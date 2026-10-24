@@ -75,15 +75,17 @@ Release Notices
 Versioning
 ----------
 
-Two numbers identify a build, set by
-`sync-version.js <https://github.com/ZoneMinder/zmNinjaNg/blob/main/scripts/sync-version.js>`_
-(run by ``npm run android:sync`` / ``npm run ios:sync`` and by the release
-script):
+Two numbers identify a build. The marketing version lives in the tracked
+native files; the build number is worked out when a build runs, so building
+never modifies a tracked file:
 
 - **Marketing version**, from ``package.json`` ``version`` (e.g. ``1.1.14``).
-  Written to Android ``versionName`` and iOS ``MARKETING_VERSION``
+  `sync-version.js <https://github.com/ZoneMinder/zmNinjaNg/blob/main/scripts/sync-version.js>`_
+  (run by ``npm run android:sync`` / ``npm run ios:sync`` and by the release
+  script) writes it to Android ``versionName`` and iOS ``MARKETING_VERSION``
   (``CFBundleShortVersionString``). This is the version shown in the store
-  listing and the app sidebar. Bump it on a prod release.
+  listing and the app sidebar. Bump it on a prod release; between releases a
+  sync rewrites the same value, so the files stay as committed.
 - **Build number**, the git commit count (``git rev-list --count HEAD``).
   The stores require this to strictly increase per upload. iOS
   ``CURRENT_PROJECT_VERSION`` (``CFBundleVersion``) uses the commit count
@@ -101,10 +103,18 @@ release builds come from ``main`` without rewriting published history. The
 Android ``versionCode`` is a signed 32-bit integer capped at 2,100,000,000 by
 Google Play, which ``100000 + commit count`` stays far below.
 
-The generated ``versionCode`` / ``CURRENT_PROJECT_VERSION`` values in
-``app/android/app/build.gradle`` and the Xcode project are regenerated and
-committed at release time by ``make_release.sh``; they are not committed on
-every change.
+Where each platform gets the build number:
+
+- **Android**: ``app/android/app/build.gradle`` runs
+  ``git rev-list --count HEAD`` when Gradle configures the build and sets
+  ``versionCode`` from it, for every build: debug, APK, or the release bundle.
+- **iOS**: every target inherits ``CURRENT_PROJECT_VERSION`` from the project
+  level, which reads ``app/ios/App/Version.xcconfig``. That file includes
+  ``BuildNumber.xcconfig``, which ``sync-version.js`` writes with the commit
+  count on every sync and git ignores. A build from Xcode without a sync since
+  the last commit carries the previous count; one with no sync ever carries 1.
+- **App sidebar**: Vite injects the same count at build time
+  (``app/vite.config.ts``).
 
 The build number also goes into the desktop artifact filenames, so a
 downloaded binary identifies its exact build:
@@ -131,6 +141,34 @@ zmNinjaNg uses GitHub Actions to build release binaries automatically. See
 `make_release.sh <https://github.com/ZoneMinder/zmNinjaNg/blob/main/scripts/make_release.sh>`_
 for the release workflow.
 
+Before it tags anything, ``make_release.sh`` runs the browser e2e suite
+against the ZoneMinder named in ``app/.env``, and stops without tagging if a
+scenario fails. This is the only automatic run those journeys get: CI's
+``e2e-tests`` job ends green without running them, because it needs
+``ZM_HOST_1`` / ``ZM_USER_1`` / ``ZM_PASSWORD_1`` secrets that are not set,
+and the test server sits on a private LAN that a GitHub-hosted runner cannot
+reach. A green tick on that job means "ran, or had nothing to run"; its step
+summary says which.
+
+It asks first. The suite is 168 scenarios run serially, about 18 minutes,
+and roughly 45% of that is the app booting under the Vite dev server once per
+scenario. A gate that always costs 18 minutes gets routed around, so it asks
+instead: Enter runs it, ``n`` skips with a warning. ``--skip-e2e`` skips
+without the question, for scripted runs.
+
+The release runs the suite with ``npm run test:e2e:full``, which writes the
+date to ``app/.e2e-full-pass`` (gitignored) only when the whole suite passes.
+From the repo root, ``npm run test:e2e`` with no arguments runs
+``test:e2e:full`` too, so it also writes the date. A failed run, or a run of
+some features (``npm run test:e2e -- monitors.feature``), leaves the date
+alone. The prompt says when the full suite last passed on this machine,
+and recommends a run when there is no date or it is older than two weeks. It
+only recommends; the answer is still yours.
+
+With no terminal to ask on, it runs rather than skipping: silence should not
+lose the only cover these journeys have. Missing ``app/.env`` is an error
+rather than a silent skip, for the same reason.
+
 When the version in ``app/package.json`` already has a tag, ``make_release.sh``
 offers to pick a new version. It runs ``generate_notice.mjs --plan`` once, which
 feeds the closed issues since the last release (from ``github_changelog_generator``)
@@ -148,4 +186,37 @@ To enable automated builds on your fork:
 2. Under **Workflow permissions**, select **Read and write permissions**
 3. Click **Save**
 
-Pushing a version tag triggers builds for Android, Linux (amd64 and arm64), macOS, and Windows. iOS is not built in CI, use the steps in :doc:`IOS` to build and submit it locally from a Mac with Xcode.
+Pushing a version tag triggers builds for Android, Linux (amd64 and arm64),
+macOS, and Windows. iOS is not built in CI: it is archived on a Mac with
+Xcode, which ``make_release.sh`` does for you.
+
+Store uploads
+-------------
+
+After pushing the tag, ``make_release.sh`` offers to publish to both mobile
+stores in one prompt. Each store appears only if its credentials are
+installed, and both uploads land as drafts: nothing reaches users until you
+release the build in App Store Connect or start the rollout in the Play
+Console.
+
+iOS archives locally and uploads straight to App Store Connect. Android does
+not build locally, because that would mean a second copy of the signing key on
+a developer machine and a bundle CI never saw; instead it waits for the tag's
+Android workflow to attach the AAB to the GitHub release, then publishes that.
+
+Release notes for both stores come from the same developer notice in
+``docs/notices.json``, so neither console needs the text retyped. Google Play
+allows 500 characters against Apple's 4000, so a longer notice is compressed
+rather than cut and every bullet survives in shorter wording.
+
+Both scripts also run on their own, which is how you publish a release that was
+tagged earlier:
+
+.. code:: bash
+
+   ./scripts/upload-ios.sh
+   ./scripts/upload-android.sh 2.4.0
+
+Setup is per-developer and nothing identifying either account is committed. See
+:doc:`IOS` for the App Store Connect key and :doc:`ANDROID` for the Play
+service account.

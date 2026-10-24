@@ -14,7 +14,8 @@ import { useProfileStore } from '../../stores/profile';
 import { useSettingsStore } from '../../stores/settings';
 import { Button } from '../ui/button';
 import { log, LogLevel } from '../../lib/logger';
-import { viewNameForPath, resolveLastRouteSaveTarget } from '../../lib/navigation';
+import { viewNameForPath, resolveLastRouteSaveTarget, layoutShowsMoreBelowCue } from '../../lib/navigation';
+import { MoreBelowCue } from '../ui/more-below-cue';
 import { useInsomnia } from '../../hooks/useInsomnia';
 import {
   Menu,
@@ -25,7 +26,7 @@ import {
   Command,
 } from 'lucide-react';
 import { useCommandPaletteStore } from '../../stores/commandPalette';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '../ui/sheet';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +44,7 @@ import { useReconcileDeletedMonitors } from '../../hooks/useReconcileDeletedMoni
 import { CertTrustBanner } from '../CertTrustBanner';
 import { DeleteBatchBar } from '../events/DeleteBatchBar';
 import { AssistantWidget } from '../assistant/AssistantWidget';
+import { EventContextPanel } from '../events/context/EventContextPanel';
 
 
 /**
@@ -79,6 +81,19 @@ export default function AppLayout() {
   }, [isTvMode]);
 
   const tvAutoDetectedRef = useRef(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  // <main> outlives every page, so without this a page opens at whatever
+  // offset the last one was scrolled to. The reset runs in the cleanup: React
+  // runs it after the old page's unmount cleanups (useMainScrollRestoration
+  // saves its offset there) and before the new page's layout effects (it
+  // restores there on browser back).
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    return () => {
+      if (main) main.scrollTop = 0;
+    };
+  }, [location.key]);
 
   useEffect(() => {
     if (!currentProfileId || tvAutoDetectedRef.current) return;
@@ -285,7 +300,7 @@ export default function AppLayout() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto overflow-x-hidden relative w-full pt-[calc(3rem+var(--sai-top,env(safe-area-inset-top)))] md:pt-0 pb-[var(--sai-bottom,env(safe-area-inset-bottom))]" data-tv-region="main">
+      <main ref={mainRef} className="flex-1 overflow-y-auto overflow-x-hidden relative w-full pt-[calc(3rem+var(--sai-top,env(safe-area-inset-top)))] md:pt-0 pb-[var(--sai-bottom,env(safe-area-inset-bottom))]" data-tv-region="main">
         {/* md+ has no fixed header, so the safe-area inset is this sticky
             strip instead of padding: padding scrolls with the content and
             lets it slide behind the status bar icons (refs #357). Sticky
@@ -306,6 +321,9 @@ export default function AppLayout() {
         <Outlet />
         <DeleteBatchBar />
       </main>
+      {layoutShowsMoreBelowCue(location.pathname, settings.showScrollPad) && (
+        <MoreBelowCue key={location.pathname} targetRef={mainRef} />
+      )}
 
       {/* Global Background Task Drawer */}
       <BackgroundTaskDrawer />
@@ -326,6 +344,9 @@ export default function AppLayout() {
           assistant "Open" card, or its own `navigate` tool call) never
           unmounts the conversation underneath it (refs #246). */}
       <AssistantWidget />
+
+      {/* "Around this event" panel, opened from any event row (refs #494). */}
+      <EventContextPanel />
     </div>
   );
 }

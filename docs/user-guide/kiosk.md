@@ -11,6 +11,14 @@ There are two places to activate kiosk mode:
 
 ### First Use, PIN Setup
 
+```{figure} ../_static/img/screens/kiosk/pin-setup.jpg
+:align: right
+:width: 240px
+:alt: The Set Kiosk PIN dialog showing four empty PIN dots and a numeric keypad over the dimmed sidebar
+
+The PIN pad on first use
+```
+
 The first time you tap the lock icon, the app prompts you to set a 4-digit PIN:
 
 1. Enter a 4-digit PIN
@@ -51,7 +59,7 @@ On desktop (macOS, web), you can use keyboard input on the PIN pad:
 
 ## Managing Your PIN
 
-Go to **Settings > Advanced > Kiosk PIN** to manage the PIN outside of kiosk mode:
+Go to **Settings > General > Kiosk PIN** to manage the PIN outside of kiosk mode:
 
 | Action | Description |
 |--------|-------------|

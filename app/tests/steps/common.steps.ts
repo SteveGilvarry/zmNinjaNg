@@ -124,7 +124,7 @@ Then('I should see the page heading {string}', async ({ page }, heading: string)
 
 // Generic assertions used across multiple features
 Then('I should be on the {string} page', async ({ page }, pageName: string) => {
-  const pageRoutes: Record<string, string> = { 'Events': 'events', 'Live Activity': 'live-activity' };
+  const pageRoutes: Record<string, string> = { 'Events': 'events', 'Live Activity': 'live-activity', 'Notifications': 'notifications' };
   const route = pageRoutes[pageName];
   if (!route) {
     throw new Error(`E2E: no route mapped for page "${pageName}"`);
@@ -135,6 +135,10 @@ Then('I should be on the {string} page', async ({ page }, pageName: string) => {
 });
 
 // Generic viewport steps used across multiple features
+Given('the viewport is landscape phone size', async ({ page }) => {
+  await page.setViewportSize({ width: 852, height: 393 });
+});
+
 Given('the viewport is mobile size', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.waitForTimeout(300);

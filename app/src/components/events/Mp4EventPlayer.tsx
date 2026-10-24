@@ -55,6 +55,18 @@ interface Mp4EventPlayerProps {
   /** Called when the user changes speed via the video.js rate menu, so the
    * chosen rate can be persisted. Not called for programmatic reapplies. */
   onRateChange?: (rate: number) => void;
+  /** Called when the user mutes or unmutes via the video.js volume control,
+   * so the choice can be persisted. The player itself only ever sets muted
+   * from the prop at construction, so every volumechange is the user's. */
+  onMutedChange?: (muted: boolean) => void;
+  /** Fill the parent box instead of sizing by aspect ratio (video.js `fill`
+   * rather than `fluid`). The page uses it for its own fullscreen, where the
+   * box is the screen (refs #462). */
+  fill?: boolean;
+  /** Called when the user enters or leaves fullscreen through the player's
+   * own control. Nothing here changes fullscreen programmatically, so every
+   * report is the user's (refs #462, #463). */
+  onFullscreenChange?: (fullscreen: boolean) => void;
   /** Event ID for PiP persistence: when provided, enables PiP survival across navigation */
   eventId?: string;
 }
@@ -75,6 +87,9 @@ export function Mp4EventPlayer({
   onEnded,
   playbackRate,
   onRateChange,
+  onMutedChange,
+  fill = false,
+  onFullscreenChange,
   eventId
 }: Mp4EventPlayerProps) {
   const videoRef = useRef<HTMLDivElement>(null);
@@ -91,6 +106,8 @@ export function Mp4EventPlayer({
   const onErrorRef = useRef(onError);
   const onEndedRef = useRef(onEnded);
   const onRateChangeRef = useRef(onRateChange);
+  const onMutedChangeRef = useRef(onMutedChange);
+  const onFullscreenChangeRef = useRef(onFullscreenChange);
   const markersRef = useRef(markers);
   const onMarkerClickRef = useRef(onMarkerClick);
   useEffect(() => {
@@ -98,9 +115,16 @@ export function Mp4EventPlayer({
     onErrorRef.current = onError;
     onEndedRef.current = onEnded;
     onRateChangeRef.current = onRateChange;
+    onMutedChangeRef.current = onMutedChange;
+    onFullscreenChangeRef.current = onFullscreenChange;
     markersRef.current = markers;
     onMarkerClickRef.current = onMarkerClick;
-  }, [onReady, onError, onEnded, onRateChange, markers, onMarkerClick]);
+  }, [onReady, onError, onEnded, onRateChange, onMutedChange, onFullscreenChange, markers, onMarkerClick]);
+
+  // Last fullscreen state reported, so the three overlapping video.js events
+  // produce one report per change.
+  const reportedFullscreenRef = useRef(false);
+
 
   // Desired playback rate held in a ref so the mount-only 'ratechange' listener
   // can tell a genuine user menu change (rate differs from desired) from our own
@@ -233,11 +257,14 @@ export function Mp4EventPlayer({
       autoplay,
       controls,
       responsive: true,
-      fluid: true,
+      fluid: !fill,
+      fill,
       playsinline: true,
       preferFullWindow: isIOS,
       muted,
-      aspectRatio,
+      // video.js's aspectRatio setter forces fluid mode, after fill has been
+      // applied, so a filled player must not carry one (refs #462).
+      aspectRatio: fill ? undefined : aspectRatio,
       poster,
       disablePictureInPicture: isAndroid,
       playbackRates: [...EVENT_PLAYBACK_RATES],
@@ -295,6 +322,21 @@ export function Mp4EventPlayer({
         onRateChangeRef.current?.(r);
       }
     });
+
+    player.on('volumechange', () => {
+      onMutedChangeRef.current?.(player.muted() ?? true);
+    });
+
+    // video.js only raises fullscreenchange for full-window mode on prefixed
+    // browsers, so the two full-window events are listened to as well.
+    const reportFullscreen = () => {
+      const fs = player.isFullscreen() ?? false;
+      if (fs !== reportedFullscreenRef.current) {
+        reportedFullscreenRef.current = fs;
+        onFullscreenChangeRef.current?.(fs);
+      }
+    };
+    player.on(['fullscreenchange', 'enterFullWindow', 'exitFullWindow'], reportFullscreen);
   }, []);
 
   // Update effect: propagate src/poster/autoplay changes to the existing player
@@ -322,6 +364,15 @@ export function Mp4EventPlayer({
       player.autoplay(autoplay);
     }
 
+    // Fill follows the page's fullscreen: the box is the screen there, and
+    // fluid's aspect-ratio padding would size the player off the width alone.
+    // Compared on fluid(), since fill() can read true while aspectRatio has
+    // already flipped the player back to fluid.
+    if (player.fluid() === fill) {
+      if (fill) player.fill(true);
+      else player.fluid(true);
+    }
+
     // Reapply the desired rate when it changes externally (e.g. a rate set on a
     // previous event carried over) or after a source swap. defaultPlaybackRate
     // set alongside keeps a freshly loaded source at this rate.
@@ -329,7 +380,7 @@ export function Mp4EventPlayer({
       player.defaultPlaybackRate(playbackRate);
       player.playbackRate(playbackRate);
     }
-  }, [src, type, poster, autoplay, playbackRate]);
+  }, [src, type, poster, autoplay, playbackRate, fill]);
 
   // Update markers when they change, but only once the player is ready (the
   // markers plugin reads the player DOM). The ready callback applies the initial
@@ -368,7 +419,7 @@ export function Mp4EventPlayer({
   // web/Android stub never fires this event anyway; the fallbacks below cover
   // those platforms.
   useCapacitorListener(
-    () => import('../../plugins/safe-area').then((m) => m.SafeArea),
+    () => import('../../plugins/safe-area').then((m) => ({ plugin: m.SafeArea })),
     'safeAreaInsetsChanged',
     wake,
     { enabled: Platform.isNative },
@@ -512,7 +563,8 @@ export function Mp4EventPlayer({
 
   return (
     <div data-vjs-player className={cn(className)}>
-      <div ref={videoRef} />
+      {/* h-full: in fill mode the player is 100% of this box. */}
+      <div ref={videoRef} className="h-full" />
     </div>
   );
 }

@@ -22,7 +22,9 @@ import { resolveFallbackFids } from '../lib/event/thumbnail-chain';
 import { resolveBackNavigation } from '../lib/back-navigation';
 import { getMonitor } from '../api/monitors';
 import { resolveMinStreamingPort } from '../lib/monitor/multiport';
-import { useProfileById } from '../hooks/useCurrentProfile';
+import { useCurrentProfile, useProfileById } from '../hooks/useCurrentProfile';
+import { useAutoFullscreen } from '../hooks/useAutoFullscreen';
+import { FullscreenExitButton } from '../components/ui/fullscreen-exit-button';
 import { useFreshAccessToken } from '../hooks/useFreshAccessToken';
 import type { ProfileId } from '../api/types';
 import { useEventTagMapping } from '../hooks/useEventTags';
@@ -34,7 +36,9 @@ import { ZmsEventPlayer } from '../components/events/ZmsEventPlayer';
 import { V3EventPlayer } from '../components/events/V3EventPlayer';
 import { EventFrameCarousel } from '../components/events/EventFrameCarousel';
 import { TagChip } from '../components/events/TagChip';
-import { ArrowLeft, Calendar, Clock, HardDrive, AlertTriangle, Download, Archive, ArchiveRestore, Video, Star, Timer, Tag, ChevronLeft, ChevronRight, ChevronsUpDown, Loader2, ListVideo } from 'lucide-react';
+import { EventContextButton } from '../components/events/context/EventContextButton';
+import type { EventContextHistoryState } from '../stores/eventContext';
+import { ArrowLeft, Clock, HardDrive, AlertTriangle, Download, Archive, ArchiveRestore, Video, Star, Tag, ChevronLeft, ChevronRight, ChevronsUpDown, Loader2, ListVideo } from 'lucide-react';
 import { getEventCauseIcon } from '../lib/event/event-icons';
 import { getObjectClassIconFromList } from '../lib/event/object-class-icons';
 import { useDateTimeFormat } from '../hooks/useDateTimeFormat';
@@ -52,11 +56,13 @@ import { useEventFavoritesStore } from '../stores/eventFavorites';
 import { useZoomPan } from '../hooks/useZoomPan';
 import { useScrollPad } from '../hooks/useScrollPad';
 import { ScrollPad } from '../components/ui/scroll-pad';
+import { MoreBelowCue } from '../components/ui/more-below-cue';
 import { ZoomControls } from '../components/ui/zoom-controls';
 import { ErrorBanner, DetailPageSkeleton } from '../components/ui/query-state';
 import { useEventNavigation } from '../hooks/useEventNavigation';
 import { useServerUrls } from '../hooks/useServerUrls';
 import { cn } from '../lib/utils';
+import { formatCompactDuration } from '../lib/format-date-time';
 import { formatEventRelative } from '../lib/relative-time';
 import { CONTINUOUS_PLAYBACK_TOAST_DURATION_MS } from '../lib/zmninja-ng-constants';
 
@@ -86,7 +92,7 @@ export default function EventDetail() {
   const navigate = useNavigate();
   const location = useLocation();
   const { t, i18n } = useTranslation();
-  const { fmtDate, fmtTime, fmtDateTime } = useDateTimeFormat();
+  const { fmtDateTime } = useDateTimeFormat();
   const { isTvMode } = useTvMode();
 
   // Check if user came from another page (navigation state tracking)
@@ -116,6 +122,9 @@ export default function EventDetail() {
   // existing error state below covers both cases without new branching
   // (refs #337).
   const { profile: ownerProfile, settings } = useProfileById(routeProfileId);
+  // Autoplay and open-in-fullscreen are selection-scoped: they follow the
+  // current selection, not the event's server (refs #536).
+  const { settings: selectionSettings } = useCurrentProfile();
   // A primitive, so the archive callback depends on the id rather than on the
   // profile object identity.
   const ownerProfileId = ownerProfile?.id;
@@ -175,19 +184,38 @@ export default function EventDetail() {
     updateSettings(ownerProfile.id, { eventPlaybackRate: rate });
   }, [ownerProfile, updateSettings]);
 
+  const handleMutedChange = useCallback((muted: boolean) => {
+    if (!ownerProfile) return;
+    updateSettings(ownerProfile.id, { eventPlaybackMuted: muted });
+  }, [ownerProfile, updateSettings]);
+
+  // Fullscreen on this page changes the session only. Entering used to turn
+  // "Open events in fullscreen" on, which left every later event fullscreen
+  // with Settings as the only way out (#476). The player's own fullscreen
+  // button takes the page along (and back) through the same setter.
+  const [isFullscreen, setFullscreen] = useAutoFullscreen({
+    startFullscreen: selectionSettings.eventPlaybackFullscreen,
+    landscape: selectionSettings.landscapeFullscreen,
+  });
+
+  // The Nearby panel is a history entry over this page (refs #494). An event
+  // ending behind it must not advance: that navigation drops the panel's entry
+  // and closes it under the user (refs #547).
+  const contextPanelOpen = Boolean((location.state as EventContextHistoryState | null)?.eventContextAnchor);
+
   // Guards against a stray second 'ended' (video.js can emit it during teardown)
   // triggering a double advance. Re-armed for each event by the id-change effect.
   const advancingRef = useRef(false);
   useEffect(() => { advancingRef.current = false; }, [id]);
   const handleVideoEnded = useCallback(async () => {
-    if (!continuousPlay || advancingRef.current) return;
+    if (!continuousPlay || contextPanelOpen || advancingRef.current) return;
     advancingRef.current = true;
     const advanced = await goToNextEvent({ continuousPlayback: true });
     if (!advanced) {
       advancingRef.current = false;
       toast.info(t('event_detail.no_more_videos'));
     }
-  }, [continuousPlay, goToNextEvent, t]);
+  }, [continuousPlay, contextPanelOpen, goToNextEvent, t]);
 
   const announcedContinuousEventRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -317,7 +345,16 @@ export default function EventDetail() {
   const [showScrollPad, toggleScrollPad] = useScrollPad();
 
   // Pinch-to-zoom and pan for event video/image
-  const zoomPan = useZoomPan({ maxScale: 4 });
+  const zoomPan = useZoomPan();
+
+  // Zoom belongs to the frame the user zoomed into, not to the page. Stepping
+  // to another event keeps this component mounted (the route element is not
+  // keyed on the id), so without this the next event arrived magnified and
+  // panned to the previous one's framing (refs #382).
+  const resetZoom = zoomPan.reset;
+  useEffect(() => {
+    resetZoom();
+  }, [id, resetZoom]);
 
   // Frame carousel viewer (#272): the full-size image covers the player, so
   // playback pauses while it is open and resumes on close if it was running.
@@ -340,6 +377,22 @@ export default function EventDetail() {
       void player?.play();
     }
   }, []);
+
+  // The Nearby panel covers the player the same way (refs #547). The players
+  // remount per event, so a resume pending from the last event is dropped
+  // before this runs for the next one. ZMS gets the panel through `suspended`.
+  const resumeAfterPanelRef = useRef(false);
+  useEffect(() => { resumeAfterPanelRef.current = false; }, [id]);
+  useEffect(() => {
+    const player = mp4PlayerRef.current;
+    if (contextPanelOpen) {
+      resumeAfterPanelRef.current = !!player && !player.paused();
+      player?.pause();
+    } else if (resumeAfterPanelRef.current) {
+      resumeAfterPanelRef.current = false;
+      void player?.play();
+    }
+  }, [contextPanelOpen]);
 
   const orientedResolution = useMemo(
     () => getOrientedResolution(
@@ -464,11 +517,48 @@ export default function EventDetail() {
   }
 
   const startTime = new Date(event.Event.StartDateTime.replace(' ', 'T'));
+  // Sits right under the picture: the ZMS player places it above its own
+  // controls, every other branch renders it below the media card. The
+  // important margins beat the parents' space-y gaps, which would otherwise
+  // leave a full gap on both sides of one line of text.
+  const zmsShown = hasVideo ? playThroughZms : hasJPEGs;
+  const startCaption = (
+    <div
+      className="!mt-1 !-mb-2 flex items-center justify-center gap-2 min-w-0 text-xs text-muted-foreground"
+      data-testid="event-detail-start"
+    >
+      <span className="min-w-0 truncate">
+        {fmtDateTime(startTime)} ({formatCompactDuration(Number(event.Event.Length))})
+      </span>
+      <EventContextButton
+        event={event.Event}
+        profileId={routeProfileId}
+        labelled
+        className="w-auto shrink-0 gap-1 px-2 py-0.5 text-xs"
+      />
+    </div>
+  );
   const incomingSlide = location.state?.slideDirection as 'left' | 'right' | undefined;
 
+  // The page itself goes fullscreen the way Monitor Detail does: header gone,
+  // exit bar on top, player taking the height (refs #462). Not video.js's own
+  // fullscreen: on iPhone that is a position:fixed full-window player, and a
+  // transformed pinch-zoom container becomes its containing block, so pinch
+  // behaved differently depending on which state it started from. The
+  // player's own fullscreen button still does native fullscreen when tapped.
+  const pageFullscreen = isFullscreen;
+
   return (
-    <div className="flex flex-col h-full bg-background">
+    <div className={cn('flex flex-col h-full', pageFullscreen ? 'fixed inset-0 z-50 bg-black' : 'bg-background')}>
+      {pageFullscreen && (
+        <FullscreenExitButton
+          title={monitorData?.Monitor.Name ?? event.Event.Name}
+          onExit={() => setFullscreen(false)}
+          testIdPrefix="event-detail"
+        />
+      )}
       {/* Header */}
+      {!pageFullscreen && (
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 p-2 sm:p-3 border-b bg-card/50 backdrop-blur-sm sticky top-0 md:top-[var(--sai-top,env(safe-area-inset-top))] z-10">
         <div className="flex items-center gap-2 sm:gap-3">
           <Button
@@ -618,6 +708,7 @@ export default function EventDetail() {
           )}
         </div>
       </div>
+      )}
 
       {/* Main Content */}
       <div
@@ -625,12 +716,15 @@ export default function EventDetail() {
         ref={scrollerRef}
         data-testid="event-detail-scroller"
         className={cn(
-          'flex-1 p-2 sm:p-3 md:p-4 flex flex-col items-center bg-muted/10 overflow-y-auto',
+          'flex-1 flex flex-col items-center',
+          pageFullscreen
+            ? 'min-h-0 overflow-hidden pt-[var(--sai-top,env(safe-area-inset-top))] pb-[var(--sai-bottom,env(safe-area-inset-bottom))] pl-[var(--sai-left,env(safe-area-inset-left))] pr-[var(--sai-right,env(safe-area-inset-right))]'
+            : 'overflow-y-auto p-2 sm:p-3 md:p-4 bg-muted/10',
           incomingSlide === 'left' && 'event-slide-left',
           incomingSlide === 'right' && 'event-slide-right',
         )}
       >
-        <div className="w-full max-w-5xl space-y-3 sm:space-y-4 md:space-y-6">
+        <div className={cn('w-full', pageFullscreen ? 'h-full min-h-0' : 'max-w-5xl space-y-3 sm:space-y-4 md:space-y-6')}>
           {/* Video Player or ZMS Playback */}
           {ownerProfile?.backend === 'zmapi-v3' ? (
             // v3 serves recorded events as HLS from its own endpoints; the ZMS
@@ -654,7 +748,7 @@ export default function EventDetail() {
                   eventId={event.Event.Id}
                   profileId={ownerProfileId}
                   token={isAccessTokenFresh ? accessToken ?? undefined : undefined}
-                  suspended={frameViewerOpen}
+                  suspended={frameViewerOpen || contextPanelOpen}
                   apiUrl={ownerProfile.apiUrl}
                   totalFrames={parseInt(event.Event.Frames)}
                   alarmFrames={parseInt(event.Event.AlarmFrames)}
@@ -668,31 +762,49 @@ export default function EventDetail() {
                   playbackRate={settings.eventPlaybackRate}
                   onRateChange={handleRateChange}
                   className="space-y-4"
+                  fullscreen={pageFullscreen}
+                  caption={startCaption}
                 />
               )
             ) : (
               // MP4 video playback
               <Card
                 ref={zoomPan.ref}
-                className="overflow-hidden shadow-2xl border-0 ring-1 ring-border/20 bg-black touch-none relative mx-auto landscape:max-w-[calc((100svh-7rem)*16/9)]"
+                className={cn(
+                  'overflow-hidden shadow-2xl border-0 ring-1 ring-border/20 bg-black touch-none relative mx-auto',
+                  pageFullscreen
+                    ? 'w-full h-full rounded-none shadow-none ring-0'
+                    : 'landscape:max-w-[calc((100svh-7rem)*16/9)]',
+                )}
               >
-                <div className="aspect-video relative">
-                  <div ref={zoomPan.innerRef}>
+                <div className={cn('relative', pageFullscreen ? 'h-full' : 'aspect-video')}>
+                  <div ref={zoomPan.innerRef} className={cn(pageFullscreen && 'h-full')}>
                     {videoUrl ? (
                       <Mp4EventPlayer
                         src={videoUrl}
                         type={videoMimeType}
                         className="w-full h-full"
                         poster={posterUrl}
-                        autoplay={settings.eventVideoAutoplay || continuousPlay}
+                        autoplay={selectionSettings.eventVideoAutoplay || continuousPlay}
                         markers={videoMarkers}
                         onMarkerClick={handleMarkerClick}
                         eventId={event.Event.Id}
-                        onReady={(player) => { mp4PlayerRef.current = player; }}
+                        onReady={(player) => {
+                          mp4PlayerRef.current = player;
+                          // Unmount (ZMS fallback, a ZMS next event) disposes the
+                          // player; a disposed one throws on paused() (refs #547).
+                          player.on('dispose', () => {
+                            if (mp4PlayerRef.current === player) mp4PlayerRef.current = null;
+                          });
+                        }}
                         onError={handleVideoError}
                         onEnded={handleVideoEnded}
                         playbackRate={settings.eventPlaybackRate}
                         onRateChange={handleRateChange}
+                        muted={settings.eventPlaybackMuted}
+                        onMutedChange={handleMutedChange}
+                        fill={pageFullscreen}
+                        onFullscreenChange={setFullscreen}
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-muted-foreground/70">
@@ -712,7 +824,7 @@ export default function EventDetail() {
                 eventId={event.Event.Id}
                 profileId={ownerProfileId}
                 token={accessToken || undefined}
-                suspended={frameViewerOpen}
+                suspended={frameViewerOpen || contextPanelOpen}
                 apiUrl={ownerProfile.apiUrl}
                 totalFrames={parseInt(event.Event.Frames)}
                 alarmFrames={parseInt(event.Event.AlarmFrames)}
@@ -725,6 +837,8 @@ export default function EventDetail() {
                 playbackRate={settings.eventPlaybackRate}
                 onRateChange={handleRateChange}
                 className="space-y-4"
+                fullscreen={pageFullscreen}
+                caption={startCaption}
               />
             )
           ) : (
@@ -740,6 +854,12 @@ export default function EventDetail() {
               </div>
             </Card>
           )}
+
+          {/* Fullscreen is the player alone: the frames strip and the
+              metadata cards would put content below the fold behind the
+              overflow-hidden scroller (refs #462). */}
+          {!pageFullscreen && (<>
+          {!zmsShown && startCaption}
 
           {/* Significant frames for this event (#272). Sits between the player
               and the metadata so the frames read as a detail of what is on
@@ -760,40 +880,25 @@ export default function EventDetail() {
           )}
 
           {/* Metadata Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Card className="p-6 space-y-4">
-              <h3 className="font-semibold text-sm text-muted-foreground uppercase tracking-wider">{t('event_detail.timing')}</h3>
-              <div className="space-y-3">
-                <div className="flex items-center gap-3">
-                  <Calendar className="h-5 w-5 text-primary" />
-                  <div>
-                    <div className="text-sm font-medium">{t('event_detail.date')}</div>
-                    <div className="text-sm text-muted-foreground">{fmtDate(startTime)}</div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <Clock className="h-5 w-5 text-primary" />
-                  <div>
-                    <div className="text-sm font-medium">{t('event_detail.time')}</div>
-                    <div className="text-sm text-muted-foreground">{fmtTime(startTime)}</div>
-                    <div className="text-xs text-muted-foreground/70" data-testid="event-detail-relative-time">
-                      {formatEventRelative(startTime, i18n.language, t)}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <Timer className="h-5 w-5 text-primary" />
-                  <div>
-                    <div className="text-sm font-medium">{t('event_detail.duration')}</div>
-                    <div className="text-sm text-muted-foreground">{event.Event.Length} {t('event_detail.seconds')}</div>
-                  </div>
-                </div>
-              </div>
-            </Card>
-
-            <Card className="p-6 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <Card className="p-6 space-y-4" data-testid="event-detail-details">
               <h3 className="font-semibold text-sm text-muted-foreground uppercase tracking-wider">{t('event_detail.details')}</h3>
               <div className="space-y-3">
+                {detectedClassInfo && (
+                  <div className="flex justify-between items-center py-1 border-b border-border/50" data-testid="event-detail-detected-row">
+                    <span className="text-sm text-muted-foreground">{t('event_detail.detected')}</span>
+                    <span className="flex items-center gap-1.5 text-sm font-medium">
+                      <detectedClassInfo.DetectIcon className="h-3.5 w-3.5 shrink-0" />
+                      {detectedClassInfo.classList}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between py-1 border-b border-border/50" data-testid="event-detail-time-row">
+                  <span className="text-sm text-muted-foreground">{t('event_detail.time')}</span>
+                  <span className="text-sm font-medium" data-testid="event-detail-relative-time">
+                    {formatEventRelative(startTime, i18n.language, t)}
+                  </span>
+                </div>
                 <div className="flex justify-between py-1 border-b border-border/50">
                   <span className="text-sm text-muted-foreground">{t('event_detail.event_id')}</span>
                   <span className="text-sm font-medium">{event.Event.Id}</span>
@@ -806,15 +911,6 @@ export default function EventDetail() {
                   <span className="text-sm text-muted-foreground">{t('event_detail.score')}</span>
                   <span className="text-sm font-medium">{event.Event.AvgScore} / {event.Event.MaxScore}</span>
                 </div>
-                {detectedClassInfo && (
-                  <div className="flex justify-between items-center py-1 border-b border-border/50" data-testid="event-detail-detected-row">
-                    <span className="text-sm text-muted-foreground">{t('event_detail.detected')}</span>
-                    <span className="flex items-center gap-1.5 text-sm font-medium">
-                      <detectedClassInfo.DetectIcon className="h-3.5 w-3.5 shrink-0" />
-                      {detectedClassInfo.classList}
-                    </span>
-                  </div>
-                )}
                 <div className="flex justify-between py-1 border-b border-border/50">
                   <span className="text-sm text-muted-foreground">{t('event_detail.resolution')}</span>
                   <span className="text-sm font-medium">{orientedResolution}</span>
@@ -859,10 +955,12 @@ export default function EventDetail() {
               </div>
             </Card>
           )}
+          </>)}
         </div>
       </div>
 
       {showScrollPad && <ScrollPad targetRef={scrollerRef} />}
+      {!showScrollPad && !pageFullscreen && <MoreBelowCue key={`more-below-${id}`} targetRef={scrollerRef} />}
     </div>
   );
 }

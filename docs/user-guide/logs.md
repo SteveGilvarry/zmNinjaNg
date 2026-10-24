@@ -17,9 +17,17 @@ The file is named `zmninja-ng.log` and lives in the per-app log directory chosen
 
 ## Buttons on the Logs page
 
+```{figure} ../_static/img/screens/logs/page.jpg
+:align: right
+:width: 240px
+:alt: The Logs page with the App and ZM tabs, level picker, component filter, Save and Clear buttons, and log entries
+
+The Logs page
+```
+
 - **Share** (iOS / Android): sends the `.log` file via the system share sheet. Pick AirDrop, email, Slack, etc., the recipient gets a real file attachment.
 - **Open** (Desktop): reveals `zmninja-ng.log` in Finder, Explorer, or your file manager.
-- **Share** (Web, dev only): falls back to a one-shot text download.
+- **Save** (Web, dev only): downloads the logs as a text file.
 - **Clear**: prompts for confirmation, then zeros the file and clears the in-memory buffer.
 
 A status line below the action row shows the current entry count (e.g. *4,237 of 10,000 entries*). On desktop it also shows the absolute path. On mobile the path is a sandboxed URI you can't navigate to anyway, so it's omitted.
@@ -32,22 +40,35 @@ A status line below the action row shows the current entry count (e.g. *4,237 of
 
 ## Filtering and log levels
 
-The on-disk file mirrors the in-memory Logs view, so anything filtered out by your level / component settings is not persisted either. To configure:
+```{figure} ../_static/img/screens/logs/components.jpg
+:align: right
+:width: 240px
+:alt: The Logs page with the component filter open, listing All and each component with a checkbox
 
-- Global level and per-component overrides: **Settings → Advanced → Component Logs** (collapsible section). The global level sets the floor; per-component selectors override it for individual loggers.
-- The Logs page itself only filters which entries are *displayed*. The component multi-select at the top of the page narrows the visible entries; it does not change the level being recorded.
+The component filter in the Logs toolbar
+```
+
+The on-disk file mirrors the in-memory Logs view, so anything filtered out by your level or component settings is not persisted either. Three settings decide what gets recorded. All three are under **Settings > General**:
+
+- **Log level** (DEBUG, INFO, WARN, ERROR) sets the global level, the floor for every logger. Changing it also clears any per-component levels, so every component follows the new level until you set one again. The **Level** picker in this page's toolbar is the same setting and clears component levels the same way.
+- **Component Logs** gives one component its own level (DEBUG, INFO, WARN, ERROR, or NONE). **Reset** puts every component back on the global level.
+- **Disable Log Redaction** turns off the scrubbing described in [What gets redacted](#what-gets-redacted).
+
+The component multi-select in the toolbar only narrows which entries are *displayed*. It does not change what is recorded.
 
 Lowering the level (e.g. to DEBUG for a specific component) writes more to disk; raising it writes less.
 
+The level belongs to what is selected in the app, like the other rows in General (see {doc}`settings`). With one profile selected it saves to that profile. With a Virtual Profile Group selected it saves to the group and leaves each server's own value alone. In a group this page also shows a **Profile** picker. That picker chooses which server's ZoneMinder logs the **ZM** tab shows. It has no effect on the level.
+
 ## What gets redacted
 
-Unless you turn on **Settings → Advanced → Disable log redaction**, entries are scrubbed before they are displayed, written to the file, or shared:
+Unless you turn on **Disable Log Redaction** in Settings > General, entries are scrubbed before they are displayed, written to the file, or shared:
 
 - Passwords, tokens, API keys, session cookies, and `Authorization` headers are replaced by placeholders. Tokens keep their first few characters so two log lines can still be matched up; passwords are removed outright.
 - Credentials embedded in a URL (`rtsp://user:password@camera/stream`) lose the password, whatever the scheme. This is the form a camera password takes in a monitor's source path, and the form ZoneMinder itself writes into its logs when it starts a capture.
 - Hostnames are shortened to their first six characters.
 
-This applies to the **Server** tab as well, which shows ZoneMinder's own logs rather than the app's. Those lines are redacted on the way in, so the file you share carries the same protection.
+This applies to the **ZM** tab as well, which shows ZoneMinder's own logs rather than the app's. Those lines are redacted on the way in, so the file you share carries the same protection.
 
 Redaction is a safety net for logs you share, not a security boundary. Anything the app can display, the ZoneMinder API already handed to your account.
 

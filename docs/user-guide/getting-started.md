@@ -19,7 +19,7 @@ zmNinjaNg runs on Android, iOS, Windows, macOS, Linux, and the web from a single
 
 - ZoneMinder 1.36 or newer
 - API access enabled (`OPT_USE_API = 1`)
-- A valid SSL certificate (or plain HTTP). For self-signed certificates, enable **Allow self-signed certificates** in Settings > Advanced. On desktop, you may also need to add your CA to the system trust store. [Let's Encrypt](https://letsencrypt.org/) is one option.
+- A valid SSL certificate (or plain HTTP). For self-signed certificates, enable **Allow self-signed certificates** in Settings > Network. On desktop, you may also need to add your CA to the system trust store. [Let's Encrypt](https://letsencrypt.org/) is one option.
 
 ### Client
 
@@ -30,19 +30,35 @@ zmNinjaNg runs on Android, iOS, Windows, macOS, Linux, and the web from a single
 
 ## Quick Start
 
+```{figure} ../_static/img/screens/getting-started/setup.jpg
+:align: right
+:width: 240px
+:alt: The first-run Welcome screen with fields for profile name, server URL, username, and password
+
+The Welcome screen on first launch
+```
+
 1. **Download** the latest release for your platform from [GitHub Releases](https://github.com/ZoneMinder/zmNinjaNg/releases)
-2. **Open** the app - you'll land on the Profiles screen
-3. **Add a profile** by entering your ZoneMinder server URL, username, and password
-4. **Test the connection** - zmNinjaNg will validate your credentials and discover the API
-5. **Save** the profile and you're in
+2. **Open** the app - you'll land on the Welcome screen
+3. **Add a profile** by entering a name, your ZoneMinder server URL, username, and password
+4. **Tap Connect** - zmNinjaNg validates your credentials and discovers the API
+5. You're in
 
 See {doc}`installation` for detailed instructions per platform, and {doc}`profiles` for profile configuration options.
 
 ## Navigation and sidebar
 
+```{figure} ../_static/img/screens/getting-started/sidebar-bottom.jpg
+:align: right
+:width: 240px
+:alt: The mobile sidebar menu listing the main screens, with the profile switcher, theme, language, insomnia, and lock controls at the bottom
+
+The sidebar on a phone
+```
+
 The sidebar (fixed on the left on desktop, a slide-out menu on mobile) moves you between the main screens: Dashboard, {doc}`monitors`, {doc}`montage`, {doc}`events`, {doc}`timeline`, {doc}`notifications`, {doc}`profiles`, {doc}`settings`, {doc}`server`, and {doc}`logs`.
 
-Controls at the bottom of the sidebar:
+The top of the sidebar shows the current profile's name and, under it, the app version and build number. Controls at the bottom of the sidebar:
 
 - **Menu Order**: drag the navigation items into the order you prefer. The order is saved per device.
 - **Theme**: a quick toggle that switches theme without opening Settings.
@@ -72,7 +88,7 @@ If you start scrolling or swiping instead of holding still, the name does not ap
 | Monitor groups and filters | Supported |
 | PTZ controls | Supported |
 | Themes | Light, Cream, Dark, Slate, Amber (+ System auto-detect) |
-| Internationalization | 5 languages (EN, DE, ES, FR, ZH) |
+| Internationalization | 7 languages (EN, DE, ES, FR, IT, RU, ZH) |
 
 ## What's Different from zmNinja?
 

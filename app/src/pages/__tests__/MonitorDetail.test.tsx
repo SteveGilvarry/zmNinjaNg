@@ -8,19 +8,29 @@
  * unknown profileId.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import MonitorDetail from '../MonitorDetail';
+import { getSession, tryGetCurrentSession } from '../../services/sessions';
+import { seedProfiles, resetProfileFixture } from '../../tests/profile-fixture';
+import { useSettingsStore } from '../../stores/settings';
+import { resetFakeStoreGates } from '../../tests/fake-store-gates';
+
+vi.mock('../../api/store-gates', () => import('../../tests/fake-store-gates'));
+vi.mock('../../lib/security/secureStorage', () => import('../../tests/fake-secure-storage'));
+
+// The real session registry (backed by the seeded profile store and
+// fake-store-gates), spied through vi.mock's importOriginal so both exports
+// still call through - these tests prove which resolver MonitorDetail
+// actually calls rather than reading back a hand-built mock's own answer.
+vi.mock('../../services/sessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/sessions')>();
+  return { ...actual, getSession: vi.fn(actual.getSession), tryGetCurrentSession: vi.fn(actual.tryGetCurrentSession) };
+});
 
 const h = vi.hoisted(() => ({
   routeParams: { id: '1' } as Record<string, string | undefined>,
   locationState: {} as Record<string, unknown>,
-  settings: {
-    monitorDetailFeedFit: 'contain',
-    monitorDetailCycleSeconds: 0,
-    showProtocolLabel: false,
-    insomnia: false,
-    forceDisableMultiPort: false,
-  } as Record<string, unknown>,
+  zoomReset: vi.fn(),
 }));
 
 vi.mock('react-router-dom', () => ({
@@ -33,16 +43,8 @@ vi.mock('../../hooks/useMainScrollRestoration', () => ({
   useMainScrollRestoration: () => {},
 }));
 
-const getSessionMock = vi.fn((id: string) => ({ client: `client-${id}`, profileId: id }));
-const tryGetCurrentSessionMock = vi.fn(() => ({ client: 'client-current', profileId: 'profile-1' }));
-vi.mock('../../services/sessions', () => ({
-  getSession: (id: string) => getSessionMock(id),
-  tryGetCurrentSession: () => tryGetCurrentSessionMock(),
-  // stores/profile.ts (pulled in transitively, real in this test) registers
-  // its gate at module load - the mock needs the export even though this
-  // suite never exercises it.
-  registerSessionsGate: vi.fn(),
-}));
+const getSessionSpy = vi.mocked(getSession);
+const tryGetCurrentSessionSpy = vi.mocked(tryGetCurrentSession);
 
 const useQueryMock = vi.fn();
 vi.mock('@tanstack/react-query', () => ({
@@ -57,30 +59,12 @@ vi.mock('../../api/monitors', () => ({
 }));
 vi.mock('../../api/zones', () => ({ getZones: vi.fn() }));
 
-vi.mock('../../hooks/useCurrentProfile', () => ({
-  // The scroll pad reads the remembered setting through this one; the page
-  // itself only ever calls useProfileById.
-  useCurrentProfile: () => ({ settings: h.settings }),
-  useProfileById: (profileId?: string) => ({
-    profile: profileId === 'unknown-profile'
-      ? null
-      : { id: profileId ?? 'profile-1', portalUrl: 'https://portal.test', apiUrl: 'https://api.test' },
-    settings: h.settings,
-  }),
-}));
-
-const updateProfileSettings = vi.fn();
-vi.mock('../../stores/settings', () => ({
-  useSettingsStore: (sel: (s: { updateProfileSettings: typeof updateProfileSettings }) => unknown) =>
-    sel({ updateProfileSettings }),
-}));
-
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('../../services/download', () => ({ downloadSnapshotFromElement: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../hooks/useInsomnia', () => ({ useInsomnia: () => {} }));
 vi.mock('../../hooks/useZoomPan', () => ({
-  useZoomPan: () => ({ ref: { current: null }, innerRef: { current: null }, reset: vi.fn() }),
+  useZoomPan: () => ({ ref: { current: null }, innerRef: { current: null }, reset: h.zoomReset }),
 }));
 vi.mock('../../hooks/useServerUrls', () => ({
   useServerUrls: () => ({ portalPath: 'https://portal.test/index.php', apiBaseUrl: 'https://api.test' }),
@@ -150,14 +134,24 @@ const monitor = {
 describe('MonitorDetail All-mode deep route (refs #337)', () => {
   beforeEach(() => {
     h.locationState = {};
-    getSessionMock.mockClear();
-    tryGetCurrentSessionMock.mockClear();
+    getSessionSpy.mockClear();
+    tryGetCurrentSessionSpy.mockClear();
     useQueryMock.mockReset();
     liveMonitorPlayerMock.mockClear();
+    h.zoomReset.mockClear();
+    seedProfiles(['profile-1', 'profile-b'], { current: 'profile-1' });
   });
 
   afterEach(() => {
+    // The suite-wide afterEach(cleanup) in tests/setup.ts runs AFTER this one
+    // (afterEach hooks run LIFO), so without an explicit unmount here,
+    // resetProfileFixture's store writes (logoutAll, profiles: []) would
+    // synchronously re-render the still-mounted page against reset state -
+    // routeProfileId's branch in resolveClient would flip and throw.
+    cleanup();
     h.routeParams = { id: '1' };
+    resetProfileFixture();
+    resetFakeStoreGates();
   });
 
   it('fetches the monitor via the route profileId\'s client and query key', () => {
@@ -178,8 +172,8 @@ describe('MonitorDetail All-mode deep route (refs #337)', () => {
     render(<MonitorDetail />);
 
     expect(seenKeys).toContainEqual(['monitor', 'profile-b', '1']);
-    expect(getSessionMock).toHaveBeenCalledWith('profile-b');
-    expect(tryGetCurrentSessionMock).not.toHaveBeenCalled();
+    expect(getSessionSpy).toHaveBeenCalledWith('profile-b');
+    expect(tryGetCurrentSessionSpy).not.toHaveBeenCalled();
   });
 
   it('passes the route profileId to LiveMonitorPlayer on the All-mode deep route (refs #337 C1)', () => {
@@ -198,6 +192,115 @@ describe('MonitorDetail All-mode deep route (refs #337)', () => {
     );
   });
 
+  it('starts the player in the remembered mute state and persists native-control changes (refs #463)', () => {
+    h.routeParams = { id: '1' };
+    useSettingsStore.getState().updateProfileSettings('profile-1', { unmutedMonitorIds: ['1'] });
+    useQueryMock.mockImplementation(({ queryKey }: { queryKey: readonly unknown[] }) => {
+      if (queryKey[0] === 'monitor') {
+        return { data: monitor, isLoading: false, error: null, refetch: vi.fn() };
+      }
+      return { data: undefined, isLoading: false, error: null, refetch: vi.fn() };
+    });
+
+    render(<MonitorDetail />);
+
+    expect(liveMonitorPlayerMock).toHaveBeenCalledWith(expect.objectContaining({ muted: false }));
+    const props = liveMonitorPlayerMock.mock.calls.at(-1)?.[0] as { onMutedChange: (m: boolean) => void };
+    props.onMutedChange(true);
+    expect(useSettingsStore.getState().getProfileSettings('profile-1').unmutedMonitorIds).toEqual([]);
+  });
+
+  const monitorQuery = () =>
+    useQueryMock.mockImplementation(({ queryKey }: { queryKey: readonly unknown[] }) => {
+      if (queryKey[0] === 'monitor') {
+        return { data: monitor, isLoading: false, error: null, refetch: vi.fn() };
+      }
+      return { data: undefined, isLoading: false, error: null, refetch: vi.fn() };
+    });
+
+  it('replaces the Cap/Anl/Rec header line with the info popover (refs #467)', () => {
+    h.routeParams = { id: '1' };
+    monitorQuery();
+
+    render(<MonitorDetail />);
+    expect(screen.queryByText(/Cap:/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId('monitor-info-btn'));
+    expect(screen.getByTestId('monitor-info-function')).toHaveTextContent('Monitor');
+    expect(screen.getByTestId('monitor-info-resolution')).toHaveTextContent('640x480');
+  });
+
+  it('opens fullscreen for a monitor set to open that way; exiting changes only the session (refs #462, #463)', () => {
+    h.routeParams = { id: '1' };
+    useSettingsStore.getState().updateProfileSettings('profile-1', { fullscreenMonitorIds: ['1'] });
+    monitorQuery();
+
+    render(<MonitorDetail />);
+    expect(screen.getByTestId('monitor-detail-exit-fullscreen')).toHaveAttribute('aria-label', 'monitor_detail.exit_fullscreen');
+
+    fireEvent.click(screen.getByTestId('monitor-detail-exit-fullscreen'));
+    expect(screen.queryByTestId('monitor-detail-exit-fullscreen')).toBeNull();
+    expect(useSettingsStore.getState().getProfileSettings('profile-1').fullscreenMonitorIds).toEqual(['1']);
+  });
+
+  it('maximizing a monitor changes only the session and never writes the setting (refs #476)', () => {
+    h.routeParams = { id: '1' };
+    monitorQuery();
+
+    const { unmount } = render(<MonitorDetail />);
+    expect(screen.queryByTestId('monitor-detail-exit-fullscreen')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('monitor-detail-maximize'));
+    expect(screen.getByTestId('monitor-detail-exit-fullscreen')).toHaveAttribute('aria-label', 'monitor_detail.exit_fullscreen');
+    expect(useSettingsStore.getState().getProfileSettings('profile-1').fullscreenMonitorIds).toEqual([]);
+    unmount();
+
+    render(<MonitorDetail />);
+    expect(screen.queryByTestId('monitor-detail-exit-fullscreen')).toBeNull();
+  });
+
+  // The exit control floats over the feed instead of sitting in a strip above
+  // it (refs #479), and #527 added the monitor's name beside it: swiping with
+  // no name on screen left no way to tell which camera was showing. Those two
+  // pills are still the only chrome over the picture.
+  it('shows no chrome above the fullscreen feed, only the exit button and the name', () => {
+    h.routeParams = { id: '1' };
+    useSettingsStore.getState().updateProfileSettings('profile-1', { fullscreenMonitorIds: ['1'] });
+    monitorQuery();
+
+    render(<MonitorDetail />);
+    const exit = screen.getByTestId('monitor-detail-exit-fullscreen');
+    expect(exit.getAttribute('title')).toContain('Front Door');
+    expect(exit).toHaveTextContent('');
+    expect(screen.getByTestId('monitor-detail-fullscreen-title')).toHaveTextContent('Front Door');
+    expect(screen.queryByTestId('monitor-detail-name')).toBeNull();
+  });
+
+  it('opens every monitor fullscreen when the live view setting is on', () => {
+    h.routeParams = { id: '1' };
+    useSettingsStore.getState().updateProfileSettings('profile-1', { monitorDetailFullscreen: true });
+    monitorQuery();
+
+    render(<MonitorDetail />);
+    expect(screen.getByTestId('monitor-detail-exit-fullscreen')).toHaveAttribute('aria-label', 'monitor_detail.exit_fullscreen');
+    expect(useSettingsStore.getState().getProfileSettings('profile-1').fullscreenMonitorIds).toEqual([]);
+  });
+
+  it('stays out of fullscreen on a landscape touch device when the setting is off (refs #536)', () => {
+    h.routeParams = { id: '1' };
+    useSettingsStore.getState().updateProfileSettings('profile-1', { landscapeFullscreen: false });
+    monitorQuery();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      matches: true, // touch pointer and landscape orientation both match
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+
+    render(<MonitorDetail />);
+    expect(screen.queryByTestId('monitor-detail-exit-fullscreen')).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it('falls back to the current session and single-mode key when the route has no profileId', () => {
     h.routeParams = { id: '1' };
     useQueryMock.mockImplementation(({ queryKey, queryFn }: { queryKey: readonly unknown[]; queryFn: () => unknown }) => {
@@ -210,8 +313,37 @@ describe('MonitorDetail All-mode deep route (refs #337)', () => {
 
     render(<MonitorDetail />);
 
-    expect(tryGetCurrentSessionMock).toHaveBeenCalled();
-    expect(getSessionMock).not.toHaveBeenCalled();
+    expect(tryGetCurrentSessionSpy).toHaveBeenCalled();
+    expect(getSessionSpy).not.toHaveBeenCalled();
+  });
+
+  it('drops the zoom back to fit when the route moves to another monitor (refs #382)', () => {
+    // The route element is not keyed on the monitor id, so stepping from one
+    // monitor to the next (keyboard jump, prev/next, swipe, auto-cycle) keeps
+    // this page mounted, and without this the zoom transform stayed applied to
+    // whatever loaded next.
+    useQueryMock.mockImplementation(({ queryKey }: { queryKey: readonly unknown[] }) => {
+      if (queryKey[0] === 'monitor') {
+        return { data: monitor, isLoading: false, error: null, refetch: vi.fn() };
+      }
+      return { data: undefined, isLoading: false, error: null, refetch: vi.fn() };
+    });
+
+    const { rerender } = render(<MonitorDetail />);
+    h.zoomReset.mockClear();
+
+    // A re-render on the same monitor must not disturb a zoom the user set.
+    rerender(<MonitorDetail />);
+    expect(h.zoomReset).not.toHaveBeenCalled();
+
+    h.routeParams = { id: '2' };
+    rerender(<MonitorDetail />);
+    expect(h.zoomReset).toHaveBeenCalledTimes(1);
+
+    // Same for the All-mode deep route, where the id is a different param.
+    h.routeParams = { profileId: 'profile-b', monitorId: '3' };
+    rerender(<MonitorDetail />);
+    expect(h.zoomReset).toHaveBeenCalledTimes(2);
   });
 
   it('renders the existing error state instead of crashing for an unknown route profileId', () => {
@@ -221,6 +353,6 @@ describe('MonitorDetail All-mode deep route (refs #337)', () => {
     render(<MonitorDetail />);
 
     expect(screen.getByText('monitor_detail.load_error')).toBeTruthy();
-    expect(getSessionMock).not.toHaveBeenCalledWith('unknown-profile');
+    expect(getSessionSpy).not.toHaveBeenCalledWith('unknown-profile');
   });
 });

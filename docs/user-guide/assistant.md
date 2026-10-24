@@ -6,6 +6,14 @@ Ninjii answers questions about your cameras and events. It is read-only: it cann
 
 Go to **Settings > Ninjii** and turn on **Enable Ninjii**.
 
+```{figure} ../_static/img/screens/assistant/settings.jpg
+:align: center
+:width: 360px
+:alt: The Ninjii section of Settings with the Enable Ninjii and Show in toolbar switches, the Backend picker and an Advanced fold
+
+The Ninjii section of Settings
+```
+
 Underneath it, **Show in toolbar** puts the Ninjii icon in the toolbar of the
 Dashboard, Monitors, Montage, Events, Timeline, and Live Activity screens,
 beside their menu, so a question is one tap away. It is off by default: Ninjii
@@ -40,6 +48,14 @@ The chat window's header always names the model that is answering and where it r
 
 ## Asking a Question
 
+```{figure} ../_static/img/screens/assistant/chat.jpg
+:align: right
+:width: 300px
+:alt: The Ninjii chat window answering "summarize events this week - where did we have most activity?" with a per-monitor count, the tool it used, and event cards with Open buttons
+
+A question about the week's activity, answered from a list_events lookup with event cards underneath
+```
+
 Once enabled, there are three ways to start a conversation:
 
 - Press `?` on a keyboard (desktop, web).
@@ -68,7 +84,7 @@ Examples of what you can ask:
 
 Answers come with cards underneath: event thumbnails you can tap to open the event, and monitor cards with a live preview when the answer is about a few specific cameras (a long list of monitors stays text, since every preview is a real stream). The cards are the rows the answer is about, not everything the lookup touched: ask for your busiest hour and you get that hour's events, not the whole day's.
 
-Hover an event card's thumbnail on desktop, or long-press it on a phone or tablet, and the event plays enlarged in place, the same preview the Events list gives you. It closes when you move away or tap elsewhere, and the stream is shut down with it. Turn it off under Settings, Appearance, Hover preview, Assistant cards.
+Hover an event card's thumbnail on desktop, or long-press it on a phone or tablet, and the event plays enlarged in place, the same preview the Events list gives you. It closes when you move away or tap elsewhere, and the stream is shut down with it. Turn it off under Settings, General, Previews, Assistant cards.
 
 Ask it to change something, such as "arm the backyard camera" or "delete event 1234", and it will tell you it cannot and point you to the screen where you can. See below for why.
 
@@ -118,6 +134,8 @@ Local models run in your computer's memory. If the app crashes or the model neve
 WebGPU on-device does not run in a mobile browser engine, but a recent iPhone or iPad can still run the model itself, inside the app, instead of talking to a server. **Settings > Ninjii > Backend** offers **On-device (Download model)** only when your device qualifies; on a device that does not, the option simply does not appear, and Ollama is the only backend shown. On Android this option does not exist at all (see Gemini Nano below).
 
 Qualifying takes memory, not a particular device generation: the app checks your device's physical memory at startup and offers **On-device (Download model)** above roughly 6GB. A device below the threshold never sees the option, so there is nothing to turn off if the app decides not to offer it.
+
+It also takes iOS 16.4 or later. The inference engine the app embeds is built for that version, so on an older iOS it is not loaded at all and **Settings > Ninjii** says so instead of offering the option. The rest of the app works normally; update iOS, or point the assistant at an Ollama server.
 
 iPhone and iPad run the model on the device's GPU through Metal, which is what makes it usable: replies take a couple of seconds. Ollama is still the more accurate backend when you have a server to point at.
 

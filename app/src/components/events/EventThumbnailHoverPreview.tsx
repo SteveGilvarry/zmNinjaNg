@@ -9,13 +9,14 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { HoverPreview } from '../ui/hover-preview';
 import { resolveMinStreamingPort } from '../../lib/monitor/multiport';
-import { useProfileById } from '../../hooks/useCurrentProfile';
+import { useCurrentProfile, useProfileById } from '../../hooks/useCurrentProfile';
 import { useFreshAccessToken } from '../../hooks/useFreshAccessToken';
 import { getEventZmsUrl, getZmsControlUrl } from '../../lib/zm/url-builder';
 import { log, LogLevel } from '../../lib/logger';
 import { ZMS_COMMANDS } from '../../lib/zm/zm-constants';
 import { sendDelayedCmdQuit, cancelPendingQuit } from '../../lib/zm/zms-quit';
 import { DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE } from '../../stores/settings';
+import { useZmsEventProgress, type ZmsProbe } from '../../hooks/useZmsEventProgress';
 import { asProfileId, type Event } from '../../api/types';
 
 export interface EventZmsHoverDescriptor {
@@ -66,10 +67,21 @@ export function EventThumbnailHoverPreview({
 /**
  * Inner player, only mounted while the preview is open.
  * Mount: new connkey + event ZMS stream. Unmount: CMD_QUIT.
+ * With `onProbe`, it plays the event once instead of looping, holds the last
+ * frame, and polls the stream's status (Sequence play, refs #534).
  */
-export function EventZmsHoverPlayer({ descriptor }: { descriptor: EventZmsHoverDescriptor }) {
+export function EventZmsHoverPlayer({
+  descriptor,
+  onProbe,
+}: {
+  descriptor: EventZmsHoverDescriptor;
+  onProbe?: (probe: ZmsProbe) => void;
+}) {
   const ownerProfileId = descriptor.profileId ? asProfileId(descriptor.profileId) : undefined;
   const { profile: ownerProfile, settings } = useProfileById(ownerProfileId);
+  // Previews are selection-scoped: they follow the current selection, not
+  // the owning server (refs #536).
+  const { settings: selectionSettings } = useCurrentProfile();
   const { token: accessToken, isFresh: isAccessTokenFresh } = useFreshAccessToken(ownerProfileId);
 
   const connkey = useMemo(
@@ -85,7 +97,7 @@ export function EventZmsHoverPlayer({ descriptor }: { descriptor: EventZmsHoverD
     monitorId: descriptor.monitorId,
   };
 
-  const rate = settings.hoverPreviewPlaybackRate ?? DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE;
+  const rate = selectionSettings.hoverPreviewPlaybackRate ?? DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE;
 
   const streamUrl = portalUrl && isAccessTokenFresh
     ? getEventZmsUrl(portalUrl, descriptor.eventId, {
@@ -93,9 +105,14 @@ export function EventZmsHoverPlayer({ descriptor }: { descriptor: EventZmsHoverD
         connkey,
         rate,
         maxfps: 30,
-        replay: 'single',
+        replay: onProbe ? 'none' : 'single',
       })
     : '';
+
+  useZmsEventProgress(
+    streamUrl ? getZmsControlUrl(portalUrl, ZMS_COMMANDS.cmdQuery, connkey, tokenOpts) : '',
+    onProbe
+  );
 
   // Log when hover playback starts. Tear down the zms process on unmount,
   // but delay it so StrictMode's dev-mode remount can cancel the CMD_QUIT

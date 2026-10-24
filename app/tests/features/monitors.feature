@@ -32,12 +32,6 @@ Feature: Monitor List and Navigation
     When I select a group from the filter if available
     Then the filter should be applied
 
-  @web @tauri
-  Scenario: Hovering a monitor card shows enlarged live preview
-    Then I should see at least 1 monitor cards
-    When I hover the first monitor card
-    Then I should see the monitor hover preview
-
   @ios-phone @android
   Scenario: Phone layout shows single-column monitor cards
     Given the viewport is mobile size
@@ -50,6 +44,13 @@ Feature: Monitor List and Navigation
     When I switch the monitors view to grid
     Then I should see at least 1 monitor cards
     And the monitor grid should lay out cards in more than one column
+
+  @all
+  Scenario: Monitor info popover lists the capture settings with labels
+    Then I should see at least 1 monitor cards
+    When I open the first monitor's info popover
+    Then the info popover should show the capture settings and the card's resolution
+    And the monitors page should still be open
 
   @web
   Scenario: Holding an icon button explains it instead of acting on it

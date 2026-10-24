@@ -10,7 +10,9 @@ import { useQuery } from '@tanstack/react-query';
 import { getMonitors } from '../../api/monitors';
 import { getSession, getCurrentSession } from '../../services/sessions';
 import { filterEnabledMonitors } from '../../lib/monitor/filters';
+import { isCaptureEnabled } from '../../hooks/useSkipOfflineMonitors';
 import { useCurrentProfile } from '../../hooks/useCurrentProfile';
+import { useGroupFilter } from '../../hooks/useGroupFilter';
 import { useSwipeNavigation } from '../../hooks/useSwipeNavigation';
 import { MONITOR_NAVIGATION } from '../../lib/zmninja-ng-constants';
 import { queryKeys } from '../../lib/query/query-keys';
@@ -37,6 +39,34 @@ interface UseMonitorNavigationReturn {
   isSliding: boolean;
   onSwipeLeft: () => void;
   onSwipeRight: () => void;
+  /** Whether the last step wrapped past an end, while its notice shows (refs #533). */
+  wrapNotice: boolean;
+}
+
+/**
+ * Whether stepping through live view should stop on this monitor (refs #527).
+ *
+ * A monitor configured not to capture has no stream to show, so swipe, prev,
+ * next and cycle pass over it. The one being viewed always stays, or the page
+ * would have no way to step out of it. See useSkipOfflineMonitors for why this
+ * reads configuration rather than the daemon's live status.
+ */
+function isNavigable(m: MonitorData, currentMonitorId: string): boolean {
+  return m.Monitor.Id === currentMonitorId || isCaptureEnabled(m.Monitor);
+}
+
+/**
+ * Whether the selected monitor group admits this monitor (refs #527).
+ *
+ * `groupIds` is null when no group is selected, and then every monitor passes.
+ * An empty list means the group holds nothing, or the groups query has not
+ * settled: stepping stays put rather than escaping to the whole server. The
+ * monitor being viewed always passes, since arriving by link or search can land
+ * on one outside the group.
+ */
+function isInGroup(m: MonitorData, currentMonitorId: string, groupIds: string[] | null): boolean {
+  if (!groupIds) return true;
+  return m.Monitor.Id === currentMonitorId || groupIds.includes(m.Monitor.Id);
 }
 
 export function useMonitorNavigation({
@@ -47,7 +77,8 @@ export function useMonitorNavigation({
   const navigate = useNavigate();
   const location = useLocation();
   const [isSliding, setIsSliding] = useState(false);
-  const { currentProfile } = useCurrentProfile();
+  const [wrapNotice, setWrapNotice] = useState(false);
+  const { currentProfile, settings } = useCurrentProfile();
   const effectiveProfileId = profileId ?? currentProfile?.id;
   const monitorPath = (id: string) => (profileId ? `/all/monitors/${profileId}/${id}` : `/monitors/${id}`);
 
@@ -60,37 +91,53 @@ export function useMonitorNavigation({
     },
   });
 
+  // The group picked on the Monitors page narrows stepping too, or swiping
+  // walks straight out of the group the user chose (refs #527). The filter is
+  // current-profile-scoped, so an /all/ deep route skips it, as those pages do.
+  const { isFilterActive, filteredMonitorIds } = useGroupFilter();
+  const groupIds = !profileId && isFilterActive ? filteredMonitorIds : null;
+  // Selection-scoped: the current selection decides, not the monitor's server (refs #536).
+  const skipOffline = settings.skipOfflineMonitors;
+
   // Get enabled monitors list and find current monitor index
   const { enabledMonitors, currentIndex, hasPrev, hasNext } = useMemo(() => {
     if (!monitorsData?.monitors || !currentMonitorId) {
       return { enabledMonitors: [] as MonitorData[], currentIndex: -1, hasPrev: false, hasNext: false };
     }
-    const enabled = filterEnabledMonitors(monitorsData.monitors);
+    const enabled = filterEnabledMonitors(monitorsData.monitors).filter(
+      (m) =>
+        isInGroup(m, currentMonitorId, groupIds) &&
+        (!skipOffline || isNavigable(m, currentMonitorId)),
+    );
     const idx = enabled.findIndex((m) => m.Monitor.Id === currentMonitorId);
     return {
       enabledMonitors: enabled,
       currentIndex: idx,
-      hasPrev: idx > 0,
-      hasNext: idx < enabled.length - 1,
+      // Stepping wraps around at either end (refs #533), so any second monitor
+      // gives both directions somewhere to go.
+      hasPrev: idx >= 0 && enabled.length > 1,
+      hasNext: idx >= 0 && enabled.length > 1,
     };
-  }, [monitorsData?.monitors, currentMonitorId]);
+  }, [monitorsData?.monitors, currentMonitorId, skipOffline, groupIds]);
 
   // Navigation callbacks. Stepping between monitors replaces the current history
   // entry (so prev/next don't build a back-stack) and carries the original
   // `from` referrer forward, so the back button returns to the view the user
   // came from (e.g. montage), not the previously viewed monitor. refs #180
   const onSwipeLeft = () => {
-    if (hasNext) {
-      const nextMonitor = enabledMonitors[currentIndex + 1];
-      navigate(monitorPath(nextMonitor.Monitor.Id), { replace: true, state: location.state });
-    }
+    if (!hasNext) return;
+    const wrapped = currentIndex === enabledMonitors.length - 1;
+    const nextMonitor = enabledMonitors[wrapped ? 0 : currentIndex + 1];
+    navigate(monitorPath(nextMonitor.Monitor.Id), { replace: true, state: location.state });
+    setWrapNotice(wrapped);
   };
 
   const onSwipeRight = () => {
-    if (hasPrev) {
-      const prevMonitor = enabledMonitors[currentIndex - 1];
-      navigate(monitorPath(prevMonitor.Monitor.Id), { replace: true, state: location.state });
-    }
+    if (!hasPrev) return;
+    const wrapped = currentIndex === 0;
+    const prevMonitor = enabledMonitors[wrapped ? enabledMonitors.length - 1 : currentIndex - 1];
+    navigate(monitorPath(prevMonitor.Monitor.Id), { replace: true, state: location.state });
+    setWrapNotice(wrapped);
   };
 
   // Swipe navigation between monitors
@@ -108,6 +155,12 @@ export function useMonitorNavigation({
     const timeout = window.setTimeout(() => setIsSliding(false), MONITOR_NAVIGATION.slideAnimationMs);
     return () => window.clearTimeout(timeout);
   }, [currentMonitorId]);
+
+  useEffect(() => {
+    if (!wrapNotice) return;
+    const timeout = window.setTimeout(() => setWrapNotice(false), MONITOR_NAVIGATION.wrapNoticeMs);
+    return () => window.clearTimeout(timeout);
+  }, [wrapNotice]);
 
   // Auto-cycle through monitors
   useEffect(() => {
@@ -133,5 +186,6 @@ export function useMonitorNavigation({
     isSliding,
     onSwipeLeft,
     onSwipeRight,
+    wrapNotice,
   };
 }

@@ -105,6 +105,6 @@ describe('fetchAccountPermissionsV3', () => {
     // would gate the UI on a permission the account may well have.
     const client = clientRejecting(createHttpError(401, 'Unauthorized', {}, {}));
 
-    await expect(fetchAccountPermissionsV3(client, 'viewer')).rejects.toBeDefined();
+    await expect(fetchAccountPermissionsV3(client, 'viewer')).rejects.toMatchObject({ status: 401 });
   });
 });

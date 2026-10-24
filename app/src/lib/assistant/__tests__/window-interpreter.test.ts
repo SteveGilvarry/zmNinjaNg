@@ -6,7 +6,7 @@
  * (scripts/prompt-eval.mts interpret stage), not unit tests.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { interpretWhen, resetWindowInterpreterCacheForTests, selectBranches, WINDOW_SCHEMA } from '../window-interpreter';
+import { interpretWhen, resetWindowInterpreterCacheForTests, selectBranches, WINDOW_SCHEMA, buildInterpreterPrompt, buildQuestionWindowsSchema, questionOffersRolling } from '../window-interpreter';
 import type { AssistantProvider } from '../types';
 
 const NOW = new Date('2026-07-16T14:30:00Z');
@@ -57,6 +57,36 @@ describe('interpretWhen', () => {
     const p = { complete: vi.fn().mockRejectedValue(new Error('offline')) } as unknown as AssistantProvider;
     const result = await interpretWhen('yesterday', p, NOW, 'UTC', new AbortController().signal);
     expect(result).toMatchObject({ error: expect.stringContaining('right now') });
+  });
+
+  // Refs #430, observed live: one transient provider failure during the
+  // pre-warm (overlapped since #429) was written into the per-day cache, so
+  // the tool round's "yesterday" served the cached error and its own "Retry"
+  // advice could never work. A transient failure is not a property of the
+  // phrase; only real interpretations are worth a day of reuse.
+  it('does not cache a provider failure: the next call asks the model again', async () => {
+    const complete = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('server busy'))
+      .mockResolvedValue({ text: '{"daysAgo": 1}' });
+    const p = { complete } as unknown as AssistantProvider;
+
+    const first = await interpretWhen('yesterday', p, NOW, 'UTC', new AbortController().signal);
+    expect(first).toHaveProperty('error');
+    const second = await interpretWhen('yesterday', p, NOW, 'UTC', new AbortController().signal);
+    expect(second).toEqual({ daysAgo: 1 });
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache an unparseable reply either', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce({ text: 'no json here' })
+      .mockResolvedValue({ text: '{"daysAgo": 1}' });
+    const p = { complete } as unknown as AssistantProvider;
+
+    expect(await interpretWhen('yesterday', p, NOW, 'UTC', new AbortController().signal)).toHaveProperty('error');
+    expect(await interpretWhen('yesterday', p, NOW, 'UTC', new AbortController().signal)).toEqual({ daysAgo: 1 });
   });
 
   it('caches per phrase and calendar day, so repeats cost nothing', async () => {
@@ -150,7 +180,8 @@ describe('WINDOW_SCHEMA', () => {
     const rolling = branches.find((b) => b.required.includes('lastCount'));
     expect(rolling?.required).toEqual(expect.arrayContaining(['lastCount', 'lastUnit']));
     const weekendBranch = branches.find((b) => b.required.includes('weekend'));
-    expect(Object.keys(weekendBranch?.properties ?? {})).toEqual(['weekend']);
+    // 'meaning' is the universal self-explanation (refs #438), not a day field.
+    expect(Object.keys(weekendBranch?.properties ?? {})).toEqual(['meaning', 'weekend']);
   });
 
   it('constrains weekend to a string enum the model is exact on', () => {
@@ -212,7 +243,7 @@ describe('selectBranches', () => {
   it('offers only the both-ends span for a bare month or season', () => {
     for (const phrase of ['april', 'in april', 'this summer']) {
       const sets = requiredSets(selectBranches(phrase));
-      expect(sets).toEqual([['fromDate', 'toDate']]);
+      expect(sets).toEqual([['fromDate', 'meaning', 'toDate']]);
     }
   });
 
@@ -233,5 +264,114 @@ describe('selectBranches', () => {
     expect(sent).not.toBe(WINDOW_SCHEMA);
     const sets = requiredSets(sent);
     expect(sets.every((req) => req.includes('fromTime') || req.includes('weekday'))).toBe(true);
+  });
+});
+
+/** Refs #434: the weekday-range branch, so "between mon and tue" never forces
+ *  the model into date arithmetic. */
+describe('weekday-range branch', () => {
+  it('exists in the schema with both fields required', () => {
+    const branches = (WINDOW_SCHEMA.anyOf as Array<{ required: string[] }>);
+    expect(branches.some((b) => b.required.includes('fromWeekday') && b.required.includes('toWeekday'))).toBe(true);
+  });
+
+  it('is the only branch offered for a two-weekday phrase, abbreviations included', () => {
+    for (const phrase of ['between mon and tue', 'from friday to sunday']) {
+      const picked = selectBranches(phrase) as { properties?: Record<string, unknown>; anyOf?: unknown[] };
+      // One branch decodes as a bare object (see wrap()).
+      expect(picked.properties).toHaveProperty('fromWeekday');
+      expect(picked.anyOf).toBeUndefined();
+    }
+  });
+
+  // One weekday word is not a range: the phrase keeps the full schema
+  // (fail-open, as before), never the range-only narrowing.
+  it('does not narrow a single-weekday phrase to the range branch', () => {
+    expect(selectBranches('last tuesday')).toBe(WINDOW_SCHEMA);
+  });
+
+  it('teaches the field in the prompt', () => {
+    expect(buildInterpreterPrompt(new Date('2026-07-16T14:30:00Z'), 'UTC')).toContain('fromWeekday');
+  });
+});
+
+/** Refs #438: the interrogation redesign. Every branch decodes a required
+ *  "meaning" restatement FIRST (measured: "all this week" decoded none:true
+ *  without it and a real window with it), and the calendar-week branch
+ *  exists so week phrases never need model date arithmetic. */
+describe('interrogation redesign', () => {
+  it('requires meaning first in every branch', () => {
+    for (const b of WINDOW_SCHEMA.anyOf as Array<{ properties: Record<string, unknown>; required: string[] }>) {
+      expect(Object.keys(b.properties)[0]).toBe('meaning');
+      expect(b.required[0]).toBe('meaning');
+    }
+  });
+
+  it('has a calendar-week branch and teaches both in the prompt', () => {
+    const branches = WINDOW_SCHEMA.anyOf as Array<{ required: string[] }>;
+    expect(branches.some((b) => b.required.includes('week'))).toBe(true);
+    const prompt = buildInterpreterPrompt(new Date('2026-07-16T14:30:00Z'), 'UTC');
+    expect(prompt).toContain('"meaning"');
+    expect(prompt).toContain('"week"');
+  });
+});
+
+/** Refs #442, observed live: the schema and prompt learned week and
+ *  fromWeekday/toWeekday (#435, #439) but parseFields never did, so
+ *  {"week":"this"} parsed to {} and list_events errored "does not name a
+ *  time period". Round-trip every field the schema can emit. */
+describe('parseFields round-trips every schema field', () => {
+  beforeEach(() => resetWindowInterpreterCacheForTests());
+
+  it('keeps the calendar-week field', async () => {
+    const p = providerSaying('{"meaning":"this calendar week","week":"this"}');
+    expect(await interpretWhen('all this week', p, NOW, 'UTC', new AbortController().signal)).toEqual({
+      week: 'this',
+    });
+  });
+
+  it('keeps the weekday-range fields', async () => {
+    const p = providerSaying('{"meaning":"monday through tuesday","fromWeekday":"monday","toWeekday":"tuesday"}');
+    expect(await interpretWhen('between mon and tue', p, NOW, 'UTC', new AbortController().signal)).toEqual({
+      fromWeekday: 'monday',
+      toWeekday: 'tuesday',
+    });
+  });
+});
+
+/** Refs #444: the rolling branch is offered to the windows call only when
+ *  the question shows a rolling marker - it is the decoder's attractor and
+ *  swallowed "what happened today" (lastCount 1 day, 2/2) when always on. */
+describe('questionOffersRolling', () => {
+  it('detects counted rolling spans and sub-day units', () => {
+    expect(questionOffersRolling('summarize the past 2 weeks')).toBe(true);
+    expect(questionOffersRolling('anything an hour ago')).toBe(true);
+    expect(questionOffersRolling('what happened 3 hours ago')).toBe(true);
+  });
+
+  it('stays off for calendar phrasings', () => {
+    expect(questionOffersRolling('what happened today')).toBe(false);
+    expect(questionOffersRolling('compare to same day, last week')).toBe(false);
+    expect(questionOffersRolling('how was the rear of my house all this week?')).toBe(false);
+  });
+
+  it('drops the rolling branch from the windows schema when off', () => {
+    const on = JSON.stringify(buildQuestionWindowsSchema(true));
+    const off = JSON.stringify(buildQuestionWindowsSchema(false));
+    expect(on).toContain('lastCount');
+    expect(off).not.toContain('lastCount');
+  });
+});
+
+/** Refs #449: the calendar-month field, same shape as week. */
+describe('calendar-month field', () => {
+  beforeEach(() => resetWindowInterpreterCacheForTests());
+
+  it('has a branch, is taught in both prompts, and round-trips the parser', async () => {
+    const branches = WINDOW_SCHEMA.anyOf as Array<{ required: string[] }>;
+    expect(branches.some((b) => b.required.includes('month'))).toBe(true);
+    expect(buildInterpreterPrompt(new Date('2026-07-16T14:30:00Z'), 'UTC')).toContain('"month"');
+    const p = providerSaying('{"meaning":"this calendar month","month":"this"}');
+    expect(await interpretWhen('this month', p, NOW, 'UTC', new AbortController().signal)).toEqual({ month: 'this' });
   });
 });

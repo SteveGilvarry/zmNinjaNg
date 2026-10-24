@@ -5,7 +5,7 @@
  * Uses virtualization for performance with large lists.
  */
 
-import { useMemo, useRef, useEffect } from 'react';
+import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '../lib/query/query-keys';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
@@ -14,7 +14,7 @@ import type { ProfileId } from '../api/types';
 import { getCurrentSession } from '../services/sessions';
 import { getMonitors } from '../api/monitors';
 import { resolveMinStreamingPort } from '../lib/monitor/multiport';
-import { useCurrentProfile } from '../hooks/useCurrentProfile';
+import { useCurrentProfile, useProfileById } from '../hooks/useCurrentProfile';
 import { useProfileScope } from '../hooks/useProfileScope';
 import { useScopedEvents } from '../hooks/useScopedEvents';
 import { useScopedMonitors } from '../hooks/useScopedMonitors';
@@ -22,8 +22,10 @@ import { useProfileStore } from '../stores/profile';
 import { useAuthSlice } from '../stores/auth';
 import { useFreshAccessToken } from '../hooks/useFreshAccessToken';
 import { useSettingsStore, ALL_GROUPS_KEY, DEFAULT_EVENT_MONTAGE_GROUP_LAYOUT } from '../stores/settings';
+import { useEventFilterPresets } from '../hooks/useEventFilterPresets';
 import { useEventFilters, ALL_TAGS_FILTER_ID } from '../hooks/useEventFilters';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { useEventPagination } from '../hooks/useEventPagination';
 import { useEventMontageGrid } from '../hooks/useEventMontageGrid';
 import { useScopedTags, useScopedEventTagMapping, type ScopedEventRef } from '../hooks/useScopedEventTags';
@@ -31,7 +33,7 @@ import { scopedEventKey } from '../lib/event/scoped-event-key';
 import { useScrollRestoration } from '../hooks/useScrollRestoration';
 import { PullToRefreshIndicator } from '../components/ui/pull-to-refresh-indicator';
 import { Button } from '../components/ui/button';
-import { Filter, ArrowLeft, LayoutGrid, List, Clock, X, Crop } from 'lucide-react';
+import { Filter, ArrowLeft, LayoutGrid, List, Clock, X, Eye, Layers } from 'lucide-react';
 import { RefreshButton } from '../components/common/RefreshButton';
 import { filterMonitorsByGroup, includedMonitorIdParam } from '../lib/monitor/filters';
 import { useGroupFilter } from '../hooks/useGroupFilter';
@@ -45,17 +47,30 @@ import { EventsAllModeBar } from '../components/events/EventsAllModeBar';
 import { EventMontageGridControls } from '../components/events/EventMontageGridControls';
 import { NinjiiToolbarButton } from '../components/assistant/NinjiiToolbarButton';
 import { EventsFilterPopover } from '../components/events/EventsFilterPopover';
+import { usePublishEventsPageQuery } from '../hooks/usePublishEventsPageQuery';
 import { QuickDateRangeButtons } from '../components/ui/quick-date-range-buttons';
 import { useTranslation } from 'react-i18next';
-import { formatForServer, formatLocalDateTime } from '../lib/time';
+import { formatForServer, formatLocalDateTimeSeconds } from '../lib/time';
 import { EmptyState } from '../components/ui/empty-state';
+import { MoreBelowCue } from '../components/ui/more-below-cue';
 import { NotificationBadge } from '../components/NotificationBadge';
+
+/** Stable empty list, so the monitor-filter memo does not rerun each render. */
+const NO_MONITOR_IDS: string[] = [];
 
 export default function Events() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const { currentProfile, settings, isAllMode } = useCurrentProfile();
+  // Server-scoped keys (hidden monitors, multi-port) for the page-level,
+  // single-profile defaults, read from that profile's bucket. In a group there
+  // is no page-level server: api/events drops each owner's hidden monitors and
+  // every row resolves its owner's multi-port setting, so the group's own
+  // bucket must not narrow the query (refs #536).
+  const { settings: serverSettings } = useProfileById(currentProfile?.id);
+  const pageExcludedMonitorIds = currentProfile ? serverSettings.excludedMonitorIds : NO_MONITOR_IDS;
   // Settings-update target: the real profile id in single mode, or the
   // active aggregate's id while aggregating (currentProfile stays null there)
   // - same pattern Monitors.tsx uses so view-level toggles persist in both
@@ -63,9 +78,6 @@ export default function Events() {
   const currentProfileId = useProfileStore((state) => state.currentProfileId);
   const scope = useProfileScope();
   const totalScopeProfiles = scope?.profiles.length ?? 0;
-  const normalizedThumbnailFit = settings.eventsThumbnailFit === 'fill'
-    ? 'contain'
-    : settings.eventsThumbnailFit;
   const updateSettings = useSettingsStore((state) => state.updateProfileSettings);
   const updateEventMontageGroupLayout = useSettingsStore(
     (state) => state.updateEventMontageGroupLayout
@@ -100,13 +112,18 @@ export default function Events() {
     setArchivedOnly,
     onlyDetectedObjects,
     setOnlyDetectedObjects,
+    linkedFilter,
+    setLinkedFilter,
     activeQuickRange,
     setActiveQuickRange,
     applyFilters,
+    refreshQuickRange,
     clearFilters,
+    loadFilters,
     clearDateRange,
     activeFilterCount,
   } = useEventFilters();
+  const filterPresets = useEventFilterPresets(loadFilters);
 
   // Available tags across the scope. In All mode the offered entries are one
   // per distinct tag NAME, with the name standing in for the id, because tag
@@ -194,8 +211,8 @@ export default function Events() {
     // No explicit filter: if monitors are excluded, send the included set so the
     // server's totalCount and "Load More" exclude them too, instead of counting
     // events that get dropped after fetching (refs #205). Otherwise fetch all.
-    return includedMonitorIdParam(allMonitors, settings.excludedMonitorIds);
-  }, [filters.monitorId, isGroupFilterActive, groupMonitorIds, allMonitors, settings.excludedMonitorIds]);
+    return includedMonitorIdParam(allMonitors, pageExcludedMonitorIds);
+  }, [filters.monitorId, isGroupFilterActive, groupMonitorIds, allMonitors, pageExcludedMonitorIds]);
 
   // Build filters with server-formatted dates for passing to EventDetail
   const serverFilters: EventFilters = useMemo(() => ({
@@ -237,6 +254,21 @@ export default function Events() {
     }
     return resolved;
   }, [tagIdFilter, scope?.profiles, resolveOwnTagIds]);
+
+  // The same query, for the Nearby panel's Filtered scope over this page.
+  const pageQuery = useMemo(
+    () => ({
+      filters,
+      monitorId: effectiveMonitorId,
+      favoritesOnly,
+      tagIdsByProfile,
+      active: selectedMonitorIds.length > 0 || selectedTagIds.length > 0 || favoritesOnly || archivedOnly ||
+        onlyDetectedObjects || linkedFilter !== 'all' || isGroupFilterActive,
+    }),
+    [filters, effectiveMonitorId, favoritesOnly, tagIdsByProfile, selectedMonitorIds, selectedTagIds, archivedOnly,
+      onlyDetectedObjects, linkedFilter, isGroupFilterActive]
+  );
+  usePublishEventsPageQuery(pageQuery);
 
   // Manual "Load More" pagination. persistKey identifies the current result set
   // (everything the query key encodes except the limit itself) so the expanded
@@ -346,11 +378,15 @@ export default function Events() {
   const serverFilterHidesEverything = isAllMode && effectiveServerFilter !== null && effectiveServerFilter.length === 0;
 
   // Pull-to-refresh gesture
+  // A quick range moves up to now, which fetches through the new query key;
+  // anything else refetches as it is.
+  const refreshList = () => (refreshQuickRange() ? undefined : refetchAll());
   const pullToRefresh = usePullToRefresh({
     containerRef: parentRef,
-    onRefresh: refetchAll,
+    onRefresh: refreshList,
     enabled: true,
   });
+  useAutoRefresh(settings.eventsAutoRefreshSeconds, () => void refreshList());
 
   // Displayed events with their owning profile, so each server is asked only
   // for its own event ids and the merged map stays collision-free.
@@ -477,11 +513,9 @@ export default function Events() {
     setSearchParams(nextParams, { replace: true });
   };
 
-  const handleThumbnailFitChange = (value: string) => {
+  const toggleThumbnailLabels = () => {
     if (!currentProfileId) return;
-    updateSettings(currentProfileId, {
-      eventsThumbnailFit: (value === 'fill' ? 'contain' : value) as typeof settings.eventsThumbnailFit,
-    });
+    updateSettings(currentProfileId, { eventsThumbnailLabels: !settings.eventsThumbnailLabels });
   };
 
   // isLoading never clears on a total outage (no profile ever gets data), so
@@ -547,6 +581,26 @@ export default function Events() {
             </div>
 
             <div className="flex items-center gap-2">
+              {isAllMode && (
+                <Button
+                  variant={settings.eventsGroupByServer ? 'default' : 'outline'}
+                  size="icon"
+                  aria-pressed={settings.eventsGroupByServer}
+                  title={t('monitors.group_by_server')}
+                  aria-label={t('monitors.group_by_server')}
+                  onClick={() => {
+                    if (!currentProfileId) return;
+                    // Aggregate bucket: currentProfileId is the aggregate's own
+                    // id while it is current (refs #501).
+                    updateSettings(currentProfileId, {
+                      eventsGroupByServer: !settings.eventsGroupByServer,
+                    });
+                  }}
+                  data-testid="events-group-by-server"
+                >
+                  <Layers className="h-4 w-4" />
+                </Button>
+              )}
               <GroupFilterSelect />
               <Button
                 variant="outline"
@@ -569,7 +623,14 @@ export default function Events() {
                   onCustomGridSubmit={gridControls.handleCustomGridSubmit}
                 />
               )}
-              <Popover>
+              {/* Controlled: every filter setter writes the choice straight to
+                  the settings store, which re-renders this page through
+                  useCurrentProfile. An uncontrolled Popover lost its open
+                  state on that re-render, so ticking one monitor or the
+                  favourites switch slammed the panel shut and the user had to
+                  reopen it for every single choice. Owning the state here
+                  means only a deliberate dismissal closes it. */}
+              <Popover open={isFiltersOpen} onOpenChange={setIsFiltersOpen}>
                 <PopoverTrigger asChild>
                   <Button
                     variant={activeFilterCount > 0 ? 'default' : 'outline'}
@@ -595,21 +656,40 @@ export default function Events() {
                   archivedOnly={archivedOnly}
                   onArchivedOnlyChange={setArchivedOnly}
                   startDateInput={startDateInput}
-                  onStartDateChange={setStartDateInput}
+                  onStartDateChange={(value) => {
+                    setStartDateInput(value);
+                    setActiveQuickRange(null);
+                  }}
                   endDateInput={endDateInput}
-                  onEndDateChange={setEndDateInput}
-                  onQuickRangeSelect={({ start, end }) => {
-                    setStartDateInput(formatLocalDateTime(start));
-                    setEndDateInput(formatLocalDateTime(end));
+                  onEndDateChange={(value) => {
+                    setEndDateInput(value);
+                    setActiveQuickRange(null);
+                  }}
+                  onQuickRangeSelect={({ start, end, hours }) => {
+                    setStartDateInput(formatLocalDateTimeSeconds(start));
+                    setEndDateInput(formatLocalDateTimeSeconds(end));
+                    setActiveQuickRange(hours);
                   }}
                   onApplyFilters={applyFilters}
-                  onClearFilters={clearFilters}
+                  onClearFilters={() => {
+                    clearFilters();
+                    filterPresets.clearActive();
+                  }}
+                  presets={{
+                    names: filterPresets.names,
+                    activeName: filterPresets.activeName,
+                    onSave: filterPresets.save,
+                    onLoad: filterPresets.load,
+                    onDelete: filterPresets.remove,
+                  }}
                   tagsSupported={tagsSupported}
                   availableTags={availableTags}
                   selectedTagIds={selectedTagIds}
                   onTagSelectionChange={setSelectedTagIds}
                   isLoadingTags={isLoadingTags}
                   onlyDetectedObjects={onlyDetectedObjects}
+                  linkedFilter={linkedFilter}
+                  onLinkedFilterChange={setLinkedFilter}
                   onOnlyDetectedObjectsChange={setOnlyDetectedObjects}
                 />
               </Popover>
@@ -619,22 +699,19 @@ export default function Events() {
                 aria-label={t('events.refresh')}
                 data-testid="events-refresh-button"
               />
-              {/* One preference, so a toggle rather than a menu holding it
-                  alone. Pressed means cropped to fill, the state that differs
-                  from the default. */}
+              {/* Labels over the thumbnails; off clears the picture on
+                  small tiles (refs #525). */}
               <Button
-                variant={normalizedThumbnailFit === 'cover' ? 'default' : 'outline'}
+                variant={settings.eventsThumbnailLabels ? 'default' : 'outline'}
                 size="icon"
                 className="h-8 w-8 sm:h-9 sm:w-9"
-                aria-pressed={normalizedThumbnailFit === 'cover'}
-                title={t('common.crop_to_fill')}
-                aria-label={t('common.crop_to_fill')}
-                onClick={() =>
-                  handleThumbnailFitChange(normalizedThumbnailFit === 'cover' ? 'contain' : 'cover')
-                }
-                data-testid="events-thumbnail-fit-toggle"
+                aria-pressed={settings.eventsThumbnailLabels}
+                title={t('events.thumbnail_labels')}
+                aria-label={t('events.thumbnail_labels')}
+                onClick={toggleThumbnailLabels}
+                data-testid="events-thumbnail-labels-toggle"
               >
-                <Crop className="h-4 w-4" />
+                <Eye className="h-4 w-4" />
               </Button>
             </div>
           </div>
@@ -658,8 +735,8 @@ export default function Events() {
             <QuickDateRangeButtons
               activeHours={activeQuickRange}
               onRangeSelect={({ start, end, hours }) => {
-                const startInput = formatLocalDateTime(start);
-                const endInput = formatLocalDateTime(end);
+                const startInput = formatLocalDateTimeSeconds(start);
+                const endInput = formatLocalDateTimeSeconds(end);
                 setStartDateInput(startInput);
                 setEndDateInput(endInput);
                 setActiveQuickRange(hours);
@@ -695,8 +772,8 @@ export default function Events() {
             startDate={heatmapDateRange.startDate}
             endDate={heatmapDateRange.endDate}
             onTimeRangeClick={(startDateTime, endDateTime) => {
-              setStartDateInput(formatLocalDateTime(new Date(startDateTime)));
-              setEndDateInput(formatLocalDateTime(new Date(endDateTime)));
+              setStartDateInput(formatLocalDateTimeSeconds(new Date(startDateTime)));
+              setEndDateInput(formatLocalDateTimeSeconds(new Date(endDateTime)));
               applyFilters();
             }}
           />
@@ -740,7 +817,7 @@ export default function Events() {
             events={allEvents}
             monitors={eventListMonitors}
             gridCols={gridControls.gridCols}
-            thumbnailFit={normalizedThumbnailFit}
+            showThumbnailLabels={settings.eventsThumbnailLabels}
             portalUrl={currentProfile?.portalUrl || ''}
             accessToken={isAccessTokenFresh ? accessToken ?? undefined : undefined}
             batchSize={batchSize}
@@ -749,13 +826,14 @@ export default function Events() {
             onLoadMore={loadNextPage}
             eventTagMap={eventTagMap}
             eventFilters={serverFilters}
-            minStreamingPort={resolveMinStreamingPort(currentProfile?.minStreamingPort, settings.forceDisableMultiPort)}
+            minStreamingPort={resolveMinStreamingPort(currentProfile?.minStreamingPort, serverSettings.forceDisableMultiPort)}
+            groupByScopeId={isAllMode && settings.eventsGroupByServer ? currentProfileId ?? undefined : undefined}
           />
         ) : (
           <EventListView
             events={allEvents}
             monitors={eventListMonitors}
-            thumbnailFit={normalizedThumbnailFit}
+            showThumbnailLabels={settings.eventsThumbnailLabels}
             portalUrl={currentProfile?.portalUrl || ''}
             accessToken={isAccessTokenFresh ? accessToken ?? undefined : undefined}
             batchSize={batchSize}
@@ -764,10 +842,12 @@ export default function Events() {
             onLoadMore={loadNextPage}
             eventTagMap={eventTagMap}
             eventFilters={serverFilters}
-            minStreamingPort={resolveMinStreamingPort(currentProfile?.minStreamingPort, settings.forceDisableMultiPort)}
+            minStreamingPort={resolveMinStreamingPort(currentProfile?.minStreamingPort, serverSettings.forceDisableMultiPort)}
+            groupByScopeId={isAllMode && settings.eventsGroupByServer ? currentProfileId ?? undefined : undefined}
           />
         )}
       </div>
+      <MoreBelowCue targetRef={parentRef} />
     </>
   );
 }

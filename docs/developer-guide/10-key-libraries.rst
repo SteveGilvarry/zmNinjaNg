@@ -1,15 +1,14 @@
 Key Libraries
 =============
 
-zmNinjaNg leans on a small number of third-party libraries, and each one is
-here because it solves a problem the platform does not. What follows is what
+zmNinjaNg leans on a small number of third-party libraries. What follows is what
 each library is used for in this codebase and where it bites. One dependency,
 ``@capacitor/preferences``, is declared in ``app/package.json`` and imported
 nowhere in ``app/src``: storage goes through ``localStorage`` under Zustand's
 ``persist`` middleware, or through ``lib/security/secureStorage.ts`` when the
 value is a credential.
 
-UI and Visualization
+UI and visualization
 --------------------
 
 react-grid-layout
@@ -21,7 +20,7 @@ once at module scope: ``const WrappedGridLayout = WidthProvider(GridLayout)``.
 ``WidthProvider`` measures the container and feeds its width down, which the
 grid needs because it positions items in pixels rather than CSS columns.
 
-The reason it fits here is the shape of what it hands back. A layout is a plain
+It fits because a layout is a plain
 object: ``{ i, x, y, w, h }``, with optional ``minW`` and ``minH``. That is the
 ``WidgetLayout`` interface in ``stores/dashboard.ts``, and it drops straight
 into the persisted store (keyed by profile id, under
@@ -48,8 +47,8 @@ types only, with ``import type videojs from 'video.js'``.) ``videojs-markers``
 draws event points on the seek bar; the marker configs are built in
 ``lib/event/video-markers.ts`` and applied to the player there.
 
-ZoneMinder streams vary in format (MJPEG, multiple MP4 profiles), and the
-native ``<video>`` element handles those inconsistently across browsers.
+Recorded events arrive as MP4 or HLS, and the native ``<video>`` element
+handles those inconsistently across browsers.
 video.js gives one API and a plugin surface over the differences.
 
 Neither live monitor streams nor ZMS event playback go through video.js. ZMS
@@ -83,13 +82,13 @@ Charting for dashboard widgets. ``components/dashboard/widgets/TimelineWidget.ts
 uses ``BarChart``, ``Bar``, ``XAxis``, ``YAxis``, ``Tooltip``, and
 ``ResponsiveContainer`` to plot event counts over time.
 
-Data and Logic
+Data and logic
 --------------
 
 date-fns
 ~~~~~~~~
 
-Date arithmetic and formatting. The functions actually imported across
+Date arithmetic and formatting. The functions imported across
 ``app/src`` are ``format``, ``parseISO``, ``formatDistanceToNow``, ``isToday``,
 ``isYesterday``, and arithmetic helpers such as ``addHours``, ``addDays``,
 ``subDays``, ``startOfHour``, ``startOfDay``, ``startOfWeek``, ``startOfMonth``,
@@ -104,9 +103,9 @@ time format from profile settings before doing so. This is the Date and time
 contract in ``AGENTS.project.md``, and it covers canvas rendering, tooltips, and
 scrubber overlays as much as it covers JSX.
 
-Two things that look like date-fns but are not. Relative labels such as "5m ago"
+Two date features do not use date-fns. Relative labels such as "5m ago"
 come from ``Intl.RelativeTimeFormat`` in ``lib/relative-time.ts``, because it
-localizes into all five bundled languages without shipping locale files.
+localizes into all seven bundled languages without shipping locale files.
 Converting ZoneMinder's server-local timestamps for display uses
 ``Intl.DateTimeFormat`` with an explicit ``timeZone`` in ``lib/time.ts``. The
 separate ``date-fns-tz`` package is used only by the assistant, where
@@ -122,8 +121,8 @@ Profile creation and the settings forms. Zod schemas describe the data shape and
 its validation rules, react-hook-form owns the field state and the render
 cycle.
 
-Pairing them pays off because a Zod schema is two things at once: a runtime
-check and, through ``z.infer``, a TypeScript type. Form input and the API
+Through ``z.infer``, a Zod schema also gives a TypeScript type, so one
+declaration is both the runtime check and the type. Form input and the API
 payload are derived from the same declaration, so they cannot drift apart while
 one side is edited.
 
@@ -138,10 +137,9 @@ of far downstream where the symptom is an unexplained 401.
 @tanstack/react-query
 ~~~~~~~~~~~~~~~~~~~~~
 
-React Query holds every piece of data that came from a ZoneMinder server: the
-monitor list, event pages, server status, daemon health. The problem it solves
-is that this data is a cache of somebody else's state, not this app's state. It
-can go stale while the user is looking at it, two screens can want it at once,
+React Query holds the data that comes from a ZoneMinder server: the
+monitor list, event pages, server status, daemon health. The server owns that
+data and can change it at any time, so the copy the app holds can go stale while the user is looking at it, two screens can want it at once,
 and a request can fail halfway. Putting it in a Zustand store would mean
 hand-writing loading flags, error flags, deduplication, and refetch timers for
 each screen.
@@ -154,7 +152,7 @@ from the ``queryKeys`` factory in ``lib/query/query-keys.ts`` rather than an
 inline array, so that a mutation invalidating a key cannot drift out of sync
 with the queries reading it (the Server queries contract in ``AGENTS.project.md``).
 
-The Events page's endless list is the exception worth knowing about. It is not
+The Events page's endless list is an exception. It does not use
 ``useInfiniteQuery``: ``hooks/useEventPagination.ts`` keeps a growing result
 count in ``useState`` (mirrored into a store so it survives remounts) and
 ``pages/Events.tsx`` re-runs a plain ``useQuery`` with
@@ -170,7 +168,7 @@ when the cache entry changes) is taught in :doc:`02-react-fundamentals`. How
 this app wires it to ZoneMinder, including the query-key factory, invalidation,
 error walls, and the polling intervals, is in :doc:`07-api-and-data-fetching`.
 
-Mobile and Platform
+Mobile and platform
 -------------------
 
 @capacitor/\*
@@ -218,9 +216,15 @@ i18next & react-i18next
 
 Translations reach components through ``const { t } = useTranslation()``, and
 the strings live in one JSON file per language under ``src/locales/``. No
-hardcoded user-facing strings, and all five languages (en, de, es, fr, zh) are
-updated in the same commit; that is the Localization contract, and
+hardcoded user-facing strings, and all seven languages (en, de, es, fr, it, ru,
+zh) are updated in the same commit; that is the Localization contract, and
 :doc:`09-contributing` explains why a missing key does not look like a bug.
+
+Neither language picker keeps its own list. ``hooks/useLanguageOptions.ts``
+reads the codes in ``locales/resources.ts``, labels each with the name that
+language uses for itself, and returns English first with the rest sorted by
+label. Adding the locale to that map is therefore the only edit a new
+language needs on the React side.
 
 Constants
 ---------

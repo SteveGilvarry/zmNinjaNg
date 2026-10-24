@@ -5,8 +5,10 @@ Code that more than one page needs lives in five places: ``lib/`` for pure
 utilities with no React and no store imports, ``services/`` for platform
 bridges, ``stores/`` for the client state several features share, ``hooks/``
 for React-specific logic, and ``components/ui`` plus ``components/common``
-for shared components. This chapter walks the pieces that carry behavior
-worth explaining. Feature components that belong to one screen are in
+for shared components. This chapter covers the modules in those folders
+whose behavior is not obvious from their signatures: URL building, TLS trust,
+stream teardown, settings resolution, and the shared hooks and components
+built on them. Feature components that belong to one screen are in
 :doc:`05-component-architecture`; the API layer is in
 :doc:`07-api-and-data-fetching`.
 
@@ -15,20 +17,20 @@ Start from what you are trying to do:
 ==============================================  ===============================================================
 Question                                        Section
 ==============================================  ===============================================================
-Build any ZoneMinder URL                        URL Builder (``lib/zm/url-builder.ts``)
-Route a monitor to the server that records it   Server Resolver (``lib/zm/server-resolver.ts``)
+Build any ZoneMinder URL                        URL builder (``lib/zm/url-builder.ts``)
+Route a monitor to the server that records it   Server resolver (``lib/zm/server-resolver.ts``)
 Close a ZMS stream without leaving a zombie     Delayed CMD_QUIT (``lib/zm/zms-quit.ts``)
-Store a password or a PIN                       Secure Storage, Crypto Utilities
-Give a monitor its own streaming port           Multi-port Resolution (``lib/monitor/multiport.ts``)
-Show a query error to the user                  Query Error Resolution (``lib/query/query-error.ts``)
-Navigate from outside a React component         Navigation Service (``lib/navigation.ts``)
-Save a montage layout per monitor group         Group-Keyed Montage Settings (``stores/settings.ts``)
-Count events the user has not seen yet          Monitor Seen Watermarks (``stores/monitorSeen.ts``)
-Read a profile setting from a non-React module  Profile Settings Accessor (``lib/profile/profile-settings.ts``)
+Store a password or a PIN                       Secure storage, Crypto utilities
+Give a monitor its own streaming port           Multi-port resolution (``lib/monitor/multiport.ts``)
+Show a query error to the user                  Query error resolution (``lib/query/query-error.ts``)
+Navigate from outside a React component         Navigation service (``lib/navigation.ts``)
+Save a montage layout per monitor group         Group-keyed montage settings (``stores/settings.ts``)
+Count events the user has not seen yet          Monitor seen watermarks (``stores/monitorSeen.ts``)
+Read a profile setting from a non-React module  Profile settings accessor (``lib/profile/profile-settings.ts``)
 Explain an icon-only button on a touch screen   useLongPressHint (``hooks/useLongPressHint.ts``)
 ==============================================  ===============================================================
 
-Shared Services (lib/ and services/)
+Shared services (lib/ and services/)
 ------------------------------------
 
 Logger (``lib/logger.ts``)
@@ -36,7 +38,7 @@ Logger (``lib/logger.ts``)
 
 Structured logging with sanitization and component-scoped helpers. Every
 entry goes to ``useLogStore`` (which backs the ``/logs`` page) and, where
-the platform allows, to a file (see Log File below).
+the platform allows, to a file (see Log file below).
 
 .. code:: typescript
 
@@ -64,8 +66,8 @@ the keys the sanitizer matches on, and the secrets inside survive redaction.
 The ERROR path used to do exactly that, which is how camera passwords
 reached shared log files (refs #307).
 
-``lib/security/url-credentials.ts`` is the one string rule worth knowing
-about. ZoneMinder stores a camera's password as URL userinfo
+One string rule, in ``lib/security/url-credentials.ts``, covers monitor
+passwords. ZoneMinder stores a camera's password as URL userinfo
 (``rtsp://admin:secret@cam/live``) in ``Monitor.Path``, repeats it in
 ``Monitor.Options``, and writes the same string into its own logs. No key
 name marks it and ``URL`` parsing never looked at ``rtsp://``, so one regex
@@ -76,7 +78,7 @@ pair, so what the UI hides and what the logs hide cannot drift apart.
 
 **Used by:** the whole app. Never call ``console.*`` directly.
 
-Global Error Sinks (``lib/global-error-handlers.ts``)
+Global error sinks (``lib/global-error-handlers.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Window-level listeners for ``unhandledrejection`` and ``error`` route the
@@ -88,7 +90,7 @@ location, and stack, truncated to ``LOGGING.maxStackLength`` characters
 (4000). They never call ``preventDefault``, so browser console reporting is
 unchanged. ``uninstallGlobalErrorHandlers()`` removes them; tests use it.
 
-HTTP Client (``lib/http.ts``)
+HTTP client (``lib/http.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 One request abstraction over four runtimes. ``lib/http.ts`` is the facade
@@ -108,7 +110,7 @@ correlation tags), and one adapter per platform.
    await httpGet('/api/events.json', { token: accessToken, params: { limit: 50 } });
    const blob = await httpGet<Blob>('/video.mp4', { responseType: 'blob' });
 
-Web uses ``fetch()`` plus a dev proxy (see Proxy URL Utilities). Mobile uses
+Web uses ``fetch()`` plus a dev proxy (see Proxy URL utilities). Mobile uses
 ``CapacitorHttp``, which bypasses the WebView's CORS enforcement entirely.
 Electron bridges the request over IPC (``electron/preload.cjs``) to the main
 process, which performs it with Electron's ``net`` module, again avoiding
@@ -116,21 +118,20 @@ renderer CORS.
 
 Self-signed certificate handling is not part of this module, because the
 adapters differ in how they surface TLS errors. On mobile a native plugin
-owns it (see SSL Trust); on Electron and web the user must add the CA to the
+owns it (see SSL trust); on Electron and web the user must add the CA to the
 system trust store.
 
 **Used by:** every module in ``api/``, the download service, and anything
 that touches the network. Raw ``fetch()`` and ``axios`` are banned.
 
-SSL Trust (``lib/security/ssl-trust.ts``)
+SSL trust (``lib/security/ssl-trust.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Most ZoneMinder installs sit behind a self-signed certificate, so the app
-has to trust a certificate the OS does not. It does that with TOFU (Trust
-On First Use) pinning rather than a blanket "accept anything" switch: the
-first connection shows the user the certificate's SHA-256 fingerprint, and
-every connection afterward is validated against the fingerprint the user
-accepted. The setting is profile-scoped (``allowSelfSignedCerts`` and
+Many home ZoneMinder installs use a self-signed certificate, so the app
+has to trust a certificate the OS does not. On iOS and Android it uses TOFU
+(Trust On First Use) pinning. The first connection shows the user the
+certificate's SHA-256 fingerprint, and every connection afterward is
+validated against the fingerprint the user accepted. The setting is profile-scoped (``allowSelfSignedCerts`` and
 ``trustedCertFingerprint`` in ``ProfileSettings``) and off by default.
 
 The user enables self-signed certificates and connects.
@@ -140,39 +141,48 @@ expiry, and on accept the fingerprint is written to
 ``ProfileSettings.trustedCertFingerprint``. Every later connection validates
 against it and rejects a mismatch.
 
-The certificate fetch is the accepted risk: to read a certificate you must
-first complete a handshake with a server you do not yet trust, so during that
-one fetch the native layer accepts any certificate. Pinning cannot bootstrap
-itself otherwise.
+While self-signed trust is on, the native layer accepts any certificate from
+a host that has no stored fingerprint, including during the certificate
+fetch. It has to, because reading a certificate means completing a handshake
+with a server the app does not yet trust. Once a host has a fingerprint, a
+certificate that does not match it is rejected.
 
 .. code:: typescript
 
-   import { applySSLTrustSetting, getServerCertFingerprint } from '../lib/security/ssl-trust';
+   import { applyTrustedCertificates, getServerCertFingerprint } from '../lib/security/ssl-trust';
 
-   // Normal operation: trust exactly this fingerprint.
-   await applySSLTrustSetting(true, storedFingerprint);
+   // Normal operation: apply the union of every profile's trust setting.
+   // Reads the profile and settings stores itself, so it takes no arguments.
+   await applyTrustedCertificates();
+
+   // A profile not yet saved (test-connection in progress) is folded in as
+   // the candidate, so the probe can reach it before it exists in the store.
+   await applyTrustedCertificates({ urls: [portalUrl], fingerprint, enabled });
 
    // Fetch the cert for the TOFU dialog. No fingerprint yet, so this enables
    // trust for HTTP requests only and does not install the WebView handler.
    const certInfo = await getServerCertFingerprint('https://zm.example.com');
 
-   // Pin (or unpin, with null) after the user decides.
-   await setTrustedFingerprint(certInfo.fingerprint);
+   // Pin after the user accepts: store the fingerprint, then re-apply.
+   updateProfileSettings(profileId, { allowSelfSignedCerts: true, trustedCertFingerprint: certInfo.fingerprint });
+   await applyTrustedCertificates();
 
-The three plugin methods behind those calls (``plugins/ssl-trust/definitions.ts``):
+The five plugin methods behind those calls (``plugins/ssl-trust/definitions.ts``):
 ``enable()`` / ``disable()`` activate the ``TrustManager`` used by HTTP
-requests and do not touch the WebView; ``setTrustedFingerprint({ fingerprint })``
-installs the WebView SSL handler only when the fingerprint is non-null;
+requests and do not touch the WebView; ``isEnabled()`` reports that state;
+``setTrustedFingerprints({ entries })`` takes one host and fingerprint pair per
+host and installs the WebView SSL handler only when the list is non-empty;
 ``getServerCertFingerprint({ url })`` returns the leaf certificate's
 fingerprint, subject, issuer, and expiry.
 
-On Android, ``onReceivedSslError`` extracts the certificate via
+On Android, ``onReceivedSslError`` proceeds for a host with no stored
+fingerprint. For a host with one, it extracts the certificate via
 ``SslCertificate.saveState()``, computes SHA-256, and calls ``proceed()``
-only on a fingerprint match, never unconditionally; HTTP requests go through
+only on a match; HTTP requests go through
 a ``TrustManager`` that validates fingerprints. On iOS, both ``URLProtocol``
 and ``WKNavigationDelegate`` validate with CommonCrypto SHA-256.
 
-Electron gets trust without pinning. ``applySSLTrustSetting`` forwards to
+Electron gets trust without pinning. ``applyTrustedCertificates`` forwards to
 ``window.electronSsl.setTrustSelfSigned`` over IPC, and while that flag is on
 the main process accepts any invalid certificate, both for renderer loads (the
 ``certificate-error`` handler) and for the ``net.fetch`` the HTTP bridge uses
@@ -197,7 +207,7 @@ The pieces: ``lib/security/ssl-trust.ts`` (JS interface),
 ``ios/App/App/SSLTrustPlugin.swift``.
 
 **Used by:** ``services/profile-bootstrap.ts``, ``pages/ProfileForm.tsx``,
-``pages/Profiles.tsx``, ``components/settings/AdvancedSection.tsx``,
+``pages/Profiles.tsx``, ``components/settings/NetworkSection.tsx``,
 ``components/layout/AppLayout.tsx``, ``hooks/useCertTrustPrompt.ts``,
 ``components/CertTrustDialog.tsx``.
 
@@ -212,8 +222,8 @@ The pinned fingerprint (``SSLTrustPlugin.trustedFingerprint``) is a static
 Swift variable in the main app's process, and the ``SSLTrustURLProtocol``
 that consults it is registered only there, so neither is reachable from the
 extension. On a self-signed server the image download's TLS handshake fails
-and the push arrives without its image, silently: the extension just delivers
-the notification unchanged.
+and the extension delivers the notification without its image and without an
+error.
 
 Fixing this needs an App Group (or a shared Keychain access group) so the
 extension can read the fingerprint and validate the certificate itself.
@@ -248,7 +258,7 @@ And credentials never appear in a log message:
 Discovery (``services/discovery.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Users type a hostname, not four URLs. Discovery probes for the API endpoint
+Users type a hostname. Discovery probes for the API endpoint
 and derives ``portalUrl``, ``apiUrl``, and ``cgiUrl`` from wherever it finds
 one. It tries HTTPS before HTTP for a scheme-less input, probes ``/zm/api``
 then ``/api``, and skips the remaining probes on a connection error rather
@@ -263,7 +273,7 @@ Given credentials it also authenticates once, so it can read the real
    const result = await discoverUrls(portalUrl, {
      credentials: { username, password },
      signal: abortController.signal,
-     onClientCreated: (client) => setApiClient(client),
+     onClientCreated: (client) => { profileClient = client; },
    });
    // { portalUrl, apiUrl, cgiUrl }
 
@@ -276,7 +286,7 @@ character and the previous probe was aborted.
 
 **Used by:** ``pages/ProfileForm.tsx``, ``pages/Profiles.tsx``.
 
-Download Utilities (``services/download.ts``)
+Download utilities (``services/download.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Cross-platform file download with progress and cancellation.
@@ -304,7 +314,8 @@ crash on a phone.
 Snapshot URLs must be normalized first
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-A ZMS URL with ``mode=jpeg`` and ``maxfps`` is a live MJPEG stream, not a
+ZMS is ZoneMinder's streaming CGI program (``nph-zms``), which serves live
+and recorded frames over HTTP. A ZMS URL with ``mode=jpeg`` and ``maxfps`` is a live MJPEG stream, not a
 file. It never ends, so an HTTP client waiting for the response body waits
 forever:
 
@@ -327,7 +338,7 @@ calls it for you; call it yourself if you hand a stream URL to
 ``downloadSnapshotFromElement``; EventMontageView and EventDetail for
 ``downloadEventVideo``.
 
-Proxy URL Utilities (``lib/zm/proxy-utils.ts``)
+Proxy URL utilities (``lib/zm/proxy-utils.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 In web development the Vite dev server runs on a different origin than the
@@ -349,7 +360,7 @@ production, Electron, and native builds pass the URL through unchanged.
 **Used by:** API functions (monitors, events), download utilities, the HTTP
 client.
 
-Server Resolver (``lib/zm/server-resolver.ts``)
+Server resolver (``lib/zm/server-resolver.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ZoneMinder install can spread monitors across several recording servers.
@@ -386,7 +397,7 @@ never correct itself once the real server map arrived.
 **Used by:** ``hooks/useServerUrls.ts``, ``hooks/useMonitorStream.ts``, the
 Server page, MonitorDetail, EventDetail.
 
-URL Builder (``lib/zm/url-builder.ts``)
+URL builder (``lib/zm/url-builder.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Every ZoneMinder URL the app constructs comes from here: streams
@@ -425,7 +436,9 @@ below, which honors the user's opt-out.
 Delayed CMD_QUIT (``lib/zm/zms-quit.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Closing a ZMS stream means sending ``CMD_QUIT`` for its connkey, or the server
+Each ZMS stream carries a connkey, a number the app picks that identifies
+that stream's ``nph-zms`` process on the server. Closing a ZMS stream means
+sending ``CMD_QUIT`` for its connkey, or the server
 leaves an ``nph-zms`` process running. Sending it immediately on unmount breaks
 development, because React's ``StrictMode`` deliberately mounts every
 component, unmounts it, and mounts it again on the first render of a dev build,
@@ -434,7 +447,7 @@ connkey the first mount's teardown just killed.
 
 So the quit is scheduled after a grace delay (``ZM_INTEGRATION.cmdQuitGraceMs``,
 150 ms) and tracked per connkey. A remount reusing the connkey cancels the
-pending quit; a genuinely fresh mount generates a new connkey, so its cancel
+pending quit; a fresh mount generates a new connkey, so its cancel
 matches nothing and the abandoned stream's quit still fires.
 
 .. code:: typescript
@@ -455,7 +468,7 @@ connection may already be gone by the time the timer runs.
 **Used by:** ``components/events/ZmsEventPlayer.tsx``,
 ``components/events/EventThumbnailHoverPreview.tsx``.
 
-Multi-port Resolution (``lib/monitor/multiport.ts``)
+Multi-port resolution (``lib/monitor/multiport.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The server's ``ZM_MIN_STREAMING_PORT`` is fetched once during profile
@@ -479,7 +492,7 @@ portal's default port.
 Pass the result as ``minStreamingPort`` to the URL builders. Reading
 ``currentProfile.minStreamingPort`` at a call site bypasses the toggle.
 
-Event Icons (``lib/event/event-icons.ts``)
+Event icons (``lib/event/event-icons.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Maps a ZoneMinder event cause to a Lucide icon. ZoneMinder writes variants
@@ -499,7 +512,7 @@ Mapped causes: ``Motion`` to Move, ``Alarm`` to Bell, ``Signal`` to Wifi,
 
 **Used by:** EventCard and the event list components.
 
-Relative Time Labels (``lib/relative-time.ts``)
+Relative time labels (``lib/relative-time.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Event cards and the event detail screen show a compact "how long ago" label.
@@ -529,7 +542,7 @@ so when the narrow output starts with a sign the helper falls back to
 
 **Used by:** EventCard, EventDetail.
 
-Time Utilities (``lib/time.ts``)
+Time utilities (``lib/time.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Machine-facing date formatting: what the ZoneMinder API accepts and what an
@@ -548,13 +561,13 @@ Nothing a user reads comes from this module. User-facing dates go through
 those honor the per-profile ``dateFormat`` and ``timeFormat`` settings. For a
 short weekday label use ``fmtWeekday`` (hook) or ``formatAppWeekday``
 (standalone); weekday has no user preset, but routing it through the same
-layer keeps every user-visible date on one seam. Never call date-fns
+layer means every user-visible date goes through the same formatting helpers. Never call date-fns
 ``format()`` with a hard-coded pattern for output a user will see, including
 canvas rendering, tooltips, and scrubber overlays.
 
 **Used by:** API functions, the Events page, filters, dashboard widgets.
 
-Crypto Utilities (``lib/security/crypto.ts``)
+Crypto utilities (``lib/security/crypto.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 AES-256-GCM encryption over the browser's SubtleCrypto, used by the web
@@ -580,7 +593,7 @@ present, which it is not on an insecure origin.
 **Used by:** ``lib/security/secureStorage.ts`` (its web fallback) and
 ``stores/auth.ts``.
 
-Secure Storage (``lib/security/secureStorage.ts``)
+Secure storage (``lib/security/secureStorage.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 One API over the iOS Keychain, the Android Keystore
@@ -606,20 +619,20 @@ reports which backend is active.
 **Used by:** ProfileService (passwords), ``lib/kioskPin.ts`` (PIN hash and
 salt).
 
-Platform Detection (``lib/platform.ts``)
+Platform detection (``lib/platform.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``Platform`` exposes the booleans the rest of the app branches on:
 ``isElectron``, ``isNative``, ``isDesktopOrWeb``, ``shouldUseProxy``, and the
-per-OS flags. What matters is not the shape of the object but where the
-guards are mandatory. They gate every dynamic Capacitor import: a static
+per-OS flags. The guards are mandatory around every dynamic Capacitor
+import: a static
 import of a Capacitor plugin breaks the web build, so the pattern is always
 a platform check followed by ``await import(...)`` (the Native contract).
 
 **Used by:** the HTTP client, download utilities, proxy utilities, and every
 platform-specific branch.
 
-App Version (``lib/version.ts``)
+App version (``lib/version.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The marketing version comes from ``package.json`` and is bumped only on a prod
@@ -641,7 +654,7 @@ as ``test``.
 **Used by:** ``SidebarContent``, which renders ``getFullVersion()`` expanded
 and ``getAppVersion()`` collapsed.
 
-Safe-Area Bootstrap (``lib/safe-area-bootstrap.ts``)
+Safe-area bootstrap (``lib/safe-area-bootstrap.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Mirrors iOS ``UIView.safeAreaInsets`` into ``--sai-top`` / ``--sai-right`` /
@@ -669,10 +682,35 @@ the browser value:
 The plugin's TypeScript surface (``SafeAreaInsets``, ``SafeAreaPlugin``) is in
 ``plugins/safe-area/definitions.ts``; the web stub never invokes the listener.
 
+``SheetContent`` (``components/ui/sheet.tsx``) insets its box by
+``--sai-left`` and ``--sai-right``, so every sheet clears the Dynamic Island
+or a cutout when a phone is in landscape, whatever padding the caller sets.
+
 **Used by:** ``main.tsx``, plus the CSS in ``index.css`` and component styles
 that consume ``var(--sai-*)``.
 
-API Validator (``lib/zm/api-validator.ts``)
+Tap jitter guard (``lib/tap-jitter-guard.ts``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An iPhone in landscape sends one small ``touchmove`` with most taps. Every
+Radix modal (``Dialog``, ``Sheet``, ``AlertDialog``, a modal
+``DropdownMenu``) mounts ``react-remove-scroll`` to stop the page behind it
+scrolling, and that library cancels any ``touchmove`` over content that
+cannot scroll, however small. When the move is cancelled, WebKit does not
+turn the tap into a click, so buttons in a dialog ignored most taps in
+landscape.
+
+``installTapJitterGuard()`` adds capture listeners on ``window``, which run
+before anything else sees the event. A one-finger move that stays within
+``UI_INTERACTIONS.moveCancelPx`` of the touch start is stopped there; once
+the finger goes past that, the gesture is a drag and every move goes
+through. Pinches are never held back. The app's own touch handlers measure
+from the ``touchstart`` point, so they lose nothing by missing the first
+few pixels. It returns a function that removes the listeners.
+
+**Used by:** ``main.tsx``, on iOS only.
+
+API validator (``lib/zm/api-validator.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ZoneMinder returns numbers as strings and omits fields between versions, so
@@ -697,7 +735,7 @@ what makes a schema failure debuggable from a user's exported log file.
 
 **Used by:** every module in ``api/``. See :doc:`07-api-and-data-fetching`.
 
-Grid Utils (``lib/grid-utils.ts``)
+Grid utils (``lib/grid-utils.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Picks a grid shape for a small, fixed number of items: one item gets 1x1, two
@@ -713,9 +751,9 @@ to four get two columns, five or more get three.
 
 **Used by:** ``components/dashboard/widgets/MonitorWidget.tsx`` only. Montage
 and Monitors do not use it: their column count is user-chosen and stored per
-group (see Group-Keyed Montage Settings).
+group (see Group-keyed montage settings).
 
-Bandwidth Settings (``lib/zmninja-ng-constants.ts``)
+Bandwidth settings (``lib/zmninja-ng-constants.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Every polling and refresh interval in the app is a field on the
@@ -752,7 +790,7 @@ it.
 **Used by:** dashboard widgets, monitor views, the event player, montage, and
 anything that polls.
 
-Monitor Rotation (``lib/monitor/monitor-rotation.ts``)
+Monitor rotation (``lib/monitor/monitor-rotation.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ZoneMinder stores a monitor's orientation separately from its width and
@@ -766,7 +804,7 @@ with the dimensions swapped for 90 and 270 degrees.
 **Used by:** ``pages/MonitorDetail.tsx``, ``pages/EventDetail.tsx``,
 ``components/montage/hooks/useMontageGrid.ts``.
 
-Event Utilities (``lib/event/event-utils.ts``)
+Event utilities (``lib/event/event-utils.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``getMaxColsForWidth(width, minWidth, gap)`` returns how many columns of at
@@ -778,7 +816,7 @@ as 0x0.
 **Used by:** ``components/events/EventListView.tsx``,
 ``components/events/EventMontageView.tsx``, ``hooks/useEventMontageGrid.ts``.
 
-Monitor Filters (``lib/monitor/filters.ts``)
+Monitor filters (``lib/monitor/filters.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Pure array-in, array-out functions, which is what makes them cheap to unit
@@ -797,14 +835,14 @@ group.
 **Used by:** ``getMonitors`` in ``api/monitors.ts``, which applies the
 per-profile exclusion at the API boundary so no page has to remember to.
 
-Profile Settings Accessor (``lib/profile/profile-settings.ts``)
+Profile settings accessor (``lib/profile/profile-settings.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 API modules run outside React and cannot call hooks, but they still need
-profile-scoped settings. This file used to read ``useProfileStore`` and
-``useSettingsStore`` directly, which closed a static import cycle:
-``api/events.ts`` imports this file, and ``stores/profile.ts`` reaches back
-into ``api/``. It now takes a ``ProfileSettingsGate``, the same
+profile-scoped settings. Reading ``useProfileStore`` and
+``useSettingsStore`` directly from this file would close a static import cycle
+(``api/events.ts`` imports this file, and ``stores/profile.ts`` reaches back
+into ``api/``), so it takes a ``ProfileSettingsGate``, the same
 dependency-injection shape as ``api/store-gates.ts``
 (:doc:`07-api-and-data-fetching`). ``stores/profile.ts`` builds the gate from
 both stores and registers it with ``setProfileSettingsGate(gate)`` at module
@@ -836,11 +874,11 @@ the top of the filtered list. Adding one second to the watermark makes the two
 operators agree on the same set. Input and output are ZM second-granularity
 local-time strings; a value that does not match the ``YYYY-MM-DD HH:mm:ss`` shape
 is returned unchanged. The watermark it reads comes from the store described
-under Monitor Seen Watermarks below.
+under Monitor seen watermarks below.
 
 **Used by:** ``hooks/useOpenMonitorEvents.ts`` only.
 
-Zone Utilities (``lib/monitor/zone-utils.ts``)
+Zone utilities (``lib/monitor/zone-utils.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Parses and renders ZoneMinder zone data for the read-only overlay on the
@@ -862,13 +900,12 @@ monitor detail page.
 
 **Used by:** ``ZoneOverlay``, ``ZoneLegend``.
 
-Query Error Resolution (``lib/query/query-error.ts``)
+Query error resolution (``lib/query/query-error.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Maps a React Query ``error`` to a message a user can act on. Events and
-Monitors both special-cased a 401 status, or an "unauthorized" substring in the
-message, into ``common.auth_required`` before falling back to a generic
-message. ``resolveQueryError`` is that logic extracted once.
+Maps a React Query ``error`` to a message a user can act on. A 401 status, or
+an "unauthorized" substring in the message, maps to ``common.auth_required``;
+anything else falls back to a generic message.
 
 .. code:: typescript
 
@@ -893,7 +930,7 @@ its one record has nothing to interpolate.
 **Used by:** Events, Monitors, Montage, Timeline, DeveloperNotice, AskPanel,
 AssistantOllamaSection.
 
-Navigation Service (``lib/navigation.ts``)
+Navigation service (``lib/navigation.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Bridges non-React code with React Router. A push notification handler runs
@@ -948,9 +985,9 @@ exported for tests and not normally called directly.
 
 **Used by:** ``hooks/useKioskLock.ts`` (setup),
 ``components/kiosk/KioskOverlay.tsx`` (unlock),
-``components/settings/AdvancedSection.tsx`` (set, change, clear).
+``components/settings/KioskPinRow.tsx`` (set, change, clear).
 
-Log File (``lib/log-file/``)
+Log file (``lib/log-file/``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Mirrors entries from ``useLogStore`` to a file on disk, so a user can send a
@@ -992,7 +1029,7 @@ gate any URL that the browser or native runtime loads directly with a token
 embedded in it. :doc:`07-api-and-data-fetching` covers the leeway window and
 the refresh-then-relogin fallthrough.
 
-Assistant Agent and Providers (``lib/assistant/``)
+Assistant agent and providers (``lib/assistant/``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The store-free core behind the "Ask" panel: a bounded tool loop in
@@ -1002,16 +1039,15 @@ tool gates, token accounting, and each backend's device quirks. The React
 surface that drives it (``AskPanel`` and its two shells) is in
 :doc:`16-platform-surfaces`.
 
-Shared Stores (stores/)
+Shared stores (stores/)
 -----------------------
 
 Montage layout and monitor-seen watermarks are Zustand stores rather than
 ``lib/`` utilities, and both are read by more than one feature.
 :doc:`03-state-management-zustand` covers how a store is built and
-subscribed to; what follows is what each one holds and why its shape is what
-it is.
+subscribed to.
 
-Group-Keyed Montage Settings (``stores/settings.ts``)
+Group-keyed montage settings (``stores/settings.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A profile can show all monitors or one selected monitor group, and each group
@@ -1108,7 +1144,7 @@ monitors, when a filter is active but ``filteredMonitorIds`` is empty.
 Montage and Monitors render gates, the event montage column control, and the
 persist layer of ``useSettingsStore``.
 
-Monitor Seen Watermarks (``stores/monitorSeen.ts``)
+Monitor seen watermarks (``stores/monitorSeen.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This store holds the "you have seen up to here" mark that the monitor card's
@@ -1122,8 +1158,7 @@ so watermarks are per device and do not sync across installs.
    // stores/monitorSeen.ts
    profileWatermarks: Record<string, Record<string, string | null>>;
 
-An absent key and a stored ``null`` mean different things, and the difference
-drives the badge. An **absent** entry means the monitor has never been seeded:
+An **absent** entry means the monitor has never been seeded:
 ``seed`` writes its newest event on the first response and the card shows no
 badge, so a fresh install does not open on a week of backlog. A stored **null**
 means the monitor had no events at all when it was seeded, so every event since
@@ -1142,7 +1177,7 @@ the seeding effect that makes it.
 and ``MontageMonitor``), and ``MonitorRecentEvents`` (stamps when the
 recent-events list is on screen).
 
-Shared Hooks (hooks/)
+Shared hooks (hooks/)
 ---------------------
 
 useStreamLifecycle (``hooks/useStreamLifecycle.ts``)
@@ -1184,29 +1219,31 @@ unmount, which is what actually releases the browser's connection.
 
 Three transitions end a key's life without an unmount, and each one quits it:
 ``enabled`` going false, a profile switch (below), and ``viewMode`` leaving
-``'streaming'``. The last is easy to miss, because by the time any other
-teardown runs the hook already reads ``'snapshot'`` and every quit path is
-gated on ``'streaming'``, so the key it holds would never be closed at all: a
-tile dropped to snapshots left a running ``nph-zms`` process behind until ZM's
-own idle timeout. The Streaming Mode setting reaches that transition, and so
-does the All-mode idle downgrade. Both directions of the flip then mint a
+``'streaming'``. The last is easy to miss. By the time any other teardown
+runs, the hook already reads ``'snapshot'``, and every quit path is gated on
+``'streaming'``. Without this transition the key it holds would never be
+closed at all: a tile dropped to snapshots left a running ``nph-zms`` process
+behind until ZM's own idle timeout. The Streaming Mode setting reaches that
+transition. So does the idle downgrade on an aggregate's montage (an
+aggregate is a virtual profile that fans out over several servers): after
+``allModeIdleMinutes`` with no pointer, key, or touch activity, its tiles fall
+back to snapshots. Both directions of the flip then mint a
 fresh key, because a snapshot URL carries a connkey too and reusing a quit one
 risks colliding with the state it left on the server. A flip arriving in the
-same commit as an ``enabled`` change belongs to the disable teardown, and one
-arriving with a monitor change has no correct move
-available: the key it holds was opened against the previous monitor's URL and
-port, while every prop now describes the new one. It stands down in both
-cases. The monitor-change path is a pre-existing gap rather than a delegation
-(the regeneration effect returns early on a live hook, so it does not mint for
-the new monitor either), and it is unreachable from the app today because
+same commit as an ``enabled`` change belongs to the disable teardown. A flip
+arriving with a monitor change cannot be handled correctly, because the key it
+holds was opened against the previous monitor's URL and port, while every prop
+now describes the new one. The hook does nothing in both cases. On a monitor
+change, nothing quits the old key or mints one for the new monitor (the
+regeneration effect returns early on a live hook). That path is unreachable from the app today because
 every call site that swaps monitors remounts the player instead, keyed by
 monitor id (refs #201).
 
 ``useMonitorStream`` builds the retry behavior on top: ``reportStreamError``
 (wired to ``<img onError>``) schedules an exponential-backoff reconnect
 (``mjpegReconnectBaseDelayMs`` 1000 ms, doubling to ``mjpegReconnectMaxDelayMs``
-15000 ms, capped at ``mjpegReconnectMaxAttempts`` 6 attempts unless insomnia
-mode is on), and ``reportStreamLoad`` (wired to ``<img onLoad>``) resets the
+15000 ms, capped at ``mjpegReconnectMaxAttempts`` 6 attempts unless the ``insomnia``
+setting, which keeps the screen awake, is on), and ``reportStreamLoad`` (wired to ``<img onLoad>``) resets the
 backoff after a good frame.
 
 The hook also answers whether there is a picture to show at all. ``hasFrame``
@@ -1225,12 +1262,12 @@ Profile switch cannot rely on unmount
 Each lifecycle instance also registers a teardown thunk in the module-level
 registry ``lib/monitor/active-streams.ts`` (``registerActiveStream`` /
 ``unregisterActiveStream``), and ``switchProfile`` in ``stores/profile.ts``
-awaits ``quitAllActiveStreams()`` as its very first step, before logout and
+awaits ``quitAllActiveStreams()`` as its first step, before logout and
 before the SSL-trust flip.
 
-The ordering is the point. Each tile's ``CMD_QUIT`` captures that tile's own
-per-server URL and token, and has to go out while the previous profile's trust
-setting and token are still in effect. React unmount races the switch: the new
+Each tile's ``CMD_QUIT`` captures that tile's own per-server URL and token, so
+it has to go out first, while the previous profile's trust setting and token
+are still in effect. React unmount races the switch: the new
 profile's SSL-trust setting can flip before the old self-signed server's
 ``CMD_QUIT`` leaves, the request then fails its TLS handshake, and an
 ``nph-zms`` process is orphaned. A central quit keyed only by monitor ID could
@@ -1243,8 +1280,10 @@ useViewPrefs (``hooks/useViewPrefs.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Answers which settings bucket a rendered stream should obey. Preferences are
-two-tier: an aggregate keeps its own bucket, stored under the group's own id,
-separate from every individual profile's.
+two-tier. An aggregate (a virtual profile over several profiles, such as All
+Servers) keeps its own bucket, the settings object the settings store holds
+per profile id. The aggregate's bucket is stored under its own id, separate
+from every individual profile's.
 
 Page-level controls get that for free, because ``useCurrentProfile`` already
 keys off ``currentProfileId`` and so resolves to the aggregate's own bucket
@@ -1259,14 +1298,19 @@ toggle and the Settings page's aggregate Streaming Mode row governing nothing.
 
    import { useViewPrefs } from '../hooks/useViewPrefs';
 
-   // Owning profile in single mode; the aggregate's bucket while aggregating.
+   // viewMode: owning profile, unless the aggregate's allModeViewMode imposes one.
+   // showAnalysisFrames: owning profile in single mode, the aggregate's bucket otherwise.
    const { viewMode, showAnalysisFrames } = useViewPrefs(profileId);
 
-The split is by what a setting describes. ``viewMode`` and
-``showAnalysisFrames`` describe the view, so the bucket the user is looking at
-owns them. Timeouts, multi-port and bandwidth describe the server, so they
-stay with the owning profile - ``useMonitorStream`` reads both, from
-``useProfileById`` and from here. Resolution keys off the app's mode, not the
+This follows the scope rule in :doc:`03-state-management-zustand`.
+``viewMode`` is server-scoped, so it comes from the owning profile. With an
+aggregate selected, a ``Streaming`` or ``Snapshot`` value of the aggregate's
+``allModeViewMode`` replaces it for every tile. ``showAnalysisFrames``
+describes the view, so while aggregating it comes from the aggregate's bucket.
+Timeouts and multi-port describe the server and stay with the owning profile,
+read through ``useProfileById``. ``bandwidthMode`` is selection-scoped:
+``useBandwidthSettings`` reads it through ``useCurrentProfile()``, so while
+aggregating the aggregate's own value applies to every tile. Resolution keys off the app's mode, not the
 route, so the ``/all/monitors/:profileId/:id`` deep route follows the
 aggregate's bucket like every other all-mode surface.
 
@@ -1277,13 +1321,11 @@ back to its owning profile, so entering All mode never changes how anything
 streams until the user asks. ``AllServersStreamingSection`` on the Settings page
 is what writes it.
 
-The obvious alternative - read the aggregate bucket's own ``viewMode`` and
-treat "never written" as per-server - does not work, and the reason is worth
-remembering: ``updateProfileSettings`` seeds a fresh bucket with the whole
+Reading the aggregate bucket's own ``viewMode`` and treating "never written"
+as per-server does not work, because ``updateProfileSettings`` seeds a fresh bucket with the whole
 ``DEFAULT_SETTINGS`` shape, so the first write of ANY key (while aggregating,
-``lastRoute`` on the very first navigation) materializes ``viewMode:
-'snapshot'`` alongside it. Absence is not a state a bucket stays in, and an
-e2e run caught exactly that: a montage that had merely been navigated to
+``lastRoute`` on the first navigation) materializes ``viewMode:
+'snapshot'`` alongside it. An e2e run caught exactly that: a montage that had merely been navigated to
 already read as Snapshot. An explicit value also keeps every default inside
 ``mergeProfileSettings``, where the Settings contract wants it.
 
@@ -1292,7 +1334,7 @@ distinguishing from absence.
 
 ``usePageViewMode`` answers the same question for a page-level control, which
 has no owning monitor to ask. Under "Per server" the answer differs per tile,
-so it reports streaming when ANY in-scope server streams - the analysis-frames
+so it reports streaming when ANY in-scope server streams: the analysis-frames
 toolbar button would otherwise disable itself over a grid of live tiles.
 
 **Used by:** ``hooks/useMonitorStream.ts``,
@@ -1339,8 +1381,46 @@ with no Apply button in the persistence path.
   the pre-update state, so without the override it writes the previous range
   to the URL, and the URL-readback effect reflects that stale range back into
   state.
+- ``loadFilters(saved)`` replaces every field with a saved
+  ``eventsPageFilters`` snapshot through the wrapped setters, so the snapshot
+  persists, and rewrites the URL filter params in the same pass. A saved quick
+  range is recomputed from the current time with ``quickRangeDates()``
+  (``lib/time.ts``), the same helper the quick-range chips use.
 
 **Used by:** the Events page, ``EventsFilterPopover``.
+
+useEventFilterPresets (``hooks/useEventFilterPresets.ts``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Saves, loads and deletes named copies of the Events filter (refs #544).
+
+- ``eventFilterPresets`` holds ``{ name, filters }`` entries, where
+  ``filters`` is a copy of ``eventsPageFilters``. ``activeEventFilterPreset``
+  holds the name of the preset last loaded or saved, or ``''``. Both keys live
+  in the current selection's settings bucket, next to ``eventsPageFilters``.
+- ``save(name)`` copies the persisted ``eventsPageFilters``, replacing a preset
+  of the same name in place, and marks it loaded.
+- ``load(name)`` hands the preset's snapshot to ``useEventFilters``'s
+  ``loadFilters``, which the caller passes in.
+- ``remove()`` deletes the loaded preset. ``clearActive()`` forgets which one
+  is loaded; the Events page calls it from the filter panel's Clear button.
+
+``EventFilterPresetActions`` (``components/events/``) renders the loaded
+preset's name and the save, load and delete buttons. ``EventsFilterPopover``
+takes the hook's values as its ``presets`` prop, renders the actions, and
+passes them to ``MonitorFilterPopoverContent`` through ``headerActions``,
+which places them to the right of the "Filters" heading. The popover wraps
+``onSave`` so it first commits the date fields (``applyDates``): those fields
+are uncontrolled and reach the store only on Apply or Enter, and ``save``
+reads the store. The delete button renders only while a preset is loaded,
+and deletes after an ``AlertDialog`` confirmation.
+
+The store has to match the screen for a save to be accurate. The Events page
+sets ``activeQuickRange`` from either set of quick-range chips and clears it
+when a typed date is applied, and a deep link stores the whole filter it
+produces, including the fields the URL does not carry, which it resets.
+
+**Used by:** the Events page.
 
 useScrollRestoration (``hooks/useScrollRestoration.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1392,7 +1472,7 @@ teardown.
 .. code:: tsx
 
    useCapacitorListener(
-     () => import('@capacitor/app').then((m) => m.App),
+     () => import('@capacitor/app').then((m) => ({ plugin: m.App })),
      'appStateChange',
      (state: { isActive: boolean }) => {
        if (!state.isActive) closePreview();
@@ -1412,9 +1492,23 @@ awaits) is removed the moment it arrives. The plugin getter must use a static
 import specifier so Vite can analyze and code-split it; never build the
 specifier from a template literal.
 
+The getter resolves with ``{ plugin }`` rather than the plugin, and that
+wrapper is load-bearing. ``registerPlugin`` hands back a ``Proxy`` that turns
+every property read into a native method call, so JavaScript's promise
+machinery sees a callable ``.then`` on it and treats it as a thenable: it
+calls ``plugin.then(resolve, reject)``, the bridge probes a native method
+named ``then``, iOS rejects with ``App.then() is not implemented on ios``, and
+the promise that adopted the proxy never settles at all. The ``await`` in the
+hook then hangs forever, the listener is never registered, and the ``catch``
+never runs. Every listener in the app sat in that state on iOS and Android
+until #507. Unit tests cannot catch it, because a mocked plugin is a plain
+object with no ``then``; the shape is gated in
+``src/tests/agents-contracts.test.ts`` instead.
+
 **Used by:** ``App.tsx`` (flush logs on pause), ``HoverPreview``,
 ``KioskOverlay``, ``Mp4EventPlayer``, ``useNetworkStatus``,
-``useNotificationAutoConnect``, ``useNotificationDelivered``.
+``useNotificationAutoConnect``, ``useNotificationDelivered``,
+``useVisibilityResume``.
 ``useAndroidBackButton`` deliberately does not: it registers its handler once
 and never re-subscribes.
 
@@ -1455,10 +1549,8 @@ instead:
 
    <button {...useLongPressHint({ title: t('events.delete'), onClick: remove })} />
 
-Three decisions are worth knowing before you use it.
-
 The hint fires on hold, not on tap. A tap already runs the action, so a toast
-explaining what just happened would be noise on every use forever. The click
+explaining what just happened would be noise on every use. The click
 that would follow the release is swallowed in ``onClickCapture``, so a hold
 explains the button instead of pressing it. A short tap is untouched.
 
@@ -1480,14 +1572,14 @@ stays up.
 **Used by:** ``components/ui/button.tsx``, through both ``Button`` and
 ``HintButton``.
 
-Shared Components
+Shared components
 -----------------
 
 ``components/ui/`` holds the shadcn/ui primitives (``button``, ``card``,
 ``dialog``, ``popover``, ``select``, ``switch``, ``badge``, ``progress``, and
 the rest). They behave as the
 `shadcn/ui documentation <https://ui.shadcn.com/docs/components>`_ describes
-and this guide does not restate it. What follows is what this project wrote.
+and this guide does not restate it.
 
 ``button.tsx`` is the one primitive that diverges. ``Button`` runs its own
 props through ``useLongPressHint``, so any button carrying a ``title`` explains
@@ -1524,8 +1616,8 @@ The refresh control in every page header. Pressing it reloads the whole app,
 not just the page's query: ``onRefresh`` defaults to ``reloadApp``
 (``lib/reload.ts``), which calls ``window.location.reload()``. That re-runs
 bootstrap, re-authenticates, re-fetches everything, and restarts streams,
-which is what a user pressing refresh after a server hiccup actually wants. A
-partial React Query refetch would leave a dead stream dead.
+which is what a user needs after a server hiccup, since a partial React Query
+refetch would leave a dead stream dead.
 
 .. code:: tsx
 
@@ -1534,7 +1626,7 @@ partial React Query refetch would leave a dead stream dead.
 
 The icon gets ``animate-spin`` while ``isLoading``, and the button is disabled
 while loading or when ``disabled`` is set. ``label`` defaults to the
-``common.refresh`` translation key (present in en, de, es, fr, zh) and doubles
+``common.refresh`` translation key (present in en, de, es, fr, it, ru, zh) and doubles
 as the ``title`` and ``aria-label`` when no explicit ``aria-label`` is passed.
 ``showLabel`` (``'always'``, ``'never'``, ``'sm-and-up'``) defaults to
 ``'never'``, so pages render it icon-only. The default ``data-testid`` is
@@ -1547,13 +1639,16 @@ Changing how many columns a grid shows. On a phone it renders a bottom
 ``Sheet`` with large preset buttons; on a desktop, a ``DropdownMenu``. Both
 come from this one component, so the montage and event-montage controls cannot
 diverge. ``GridLayoutControls`` (montage) and ``EventMontageGridControls``
-(event montage, events, monitors) wrap it.
+(event montage, events, monitors) wrap it, and the Replay dialog
+(``EventContextSequence``) uses it directly for its grid size.
 
 It takes ``isMobile`` and ``gridCols`` for the rendering mode, ``title`` for
 the tooltip and sheet title, ``triggerIcon`` / ``triggerLabel`` /
 ``triggerTestId`` for the trigger, ``presets`` as ``{ cols, icon, label,
 testId? }``, ``customIcon`` / ``customLabel`` for the custom-columns entry,
 and the ``onApplyGridLayout(cols)`` and ``onCustomSelect()`` callbacks.
+Without ``triggerLabel`` the trigger is icon-only and takes ``title`` as its
+``aria-label``; without all three custom props there is no custom entry.
 ``showGridColsAttr`` renders ``data-grid-cols`` on the trigger for e2e tests.
 ``renderSheetExtras(closeSheet)`` and ``renderMenuExtras()`` append optional
 content after the custom entry; the montage wrapper uses them for saved
@@ -1621,10 +1716,9 @@ HeatmapWidget, and the Dashboard when no widgets are configured.
 ErrorBanner and DetailPageSkeleton (``components/ui/query-state.tsx``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Every page rendered a query's ``error`` state as an icon-and-message box in a
-destructive tint, each with its own markup. ``ErrorBanner`` is that box.
-``DetailPageSkeleton`` is the loading skeleton MonitorDetail and EventDetail
-both defined inline: a title bar plus one aspect-video placeholder.
+``ErrorBanner`` renders a query's ``error`` state as an icon-and-message box in
+a destructive tint. ``DetailPageSkeleton`` is the loading skeleton for
+MonitorDetail and EventDetail: a title bar plus one aspect-video placeholder.
 
 .. code:: tsx
 
@@ -1663,9 +1757,10 @@ own.
 
    <SecureImage src={imageUrl} fallbackSrc={placeholderUrl} alt={alt} className="w-full" />
 
-It renders ``<img src={src}>`` plainly. The interesting part is ``onError``.
-On native, if the plain load failed, it retries through ``getApiClient()`` with
-``responseType: 'base64'``, builds a ``data:`` URL from the response and its
+It renders ``<img src={src}>`` plainly. On native, if that load fails,
+``onError`` retries through
+``getSession(profileId).client`` (or ``getCurrentSession()`` when the caller
+passes no profile) with ``responseType: 'base64'``, builds a ``data:`` URL from the response and its
 ``content-type`` header, and swaps that in. That second attempt exists because
 the native HTTP layer can reach servers the WebView refuses: a self-signed
 certificate the ``SSLTrust`` plugin trusts, or a CORS policy CapacitorHttp
@@ -1703,8 +1798,7 @@ long-press the same tile on a phone and you get the same preview.
 runs only while the preview is open. That is what lets ``MonitorHoverPreview``
 mount a fresh stream on hover and tear it down on leave: the inner component's
 unmount runs ``useStreamLifecycle``'s cleanup, which sends ``CMD_QUIT`` for the
-preview's connkey. Passing a prebuilt element instead would keep that stream
-open forever.
+preview's connkey.
 
 The preview renders into a portal, a React feature that mounts an element into
 a different DOM node than its parent, so the popup escapes a tile's
@@ -1730,6 +1824,11 @@ per-profile ``hoverPreviewPlaybackRate``, and renders it in an ``<img>``. On
 unmount it sends ``ZMS_COMMANDS.cmdQuit`` through ``sendDelayedCmdQuit``, and
 on mount it calls ``cancelPendingQuit`` so a StrictMode remount reuses the same
 connkey rather than killing it.
+Given an ``onProbe`` callback, it plays the event once with ``replay=none``
+instead of looping, and polls the stream's CMD_QUERY status
+through ``hooks/useZmsEventProgress.ts`` and reports how far it has played;
+Sequence play uses that to decide when a tile is done. Without the callback
+it sends no status queries.
 
 ``EventZmsHoverPlayer`` is exported separately from its wrapper because two
 surfaces already have their own thumbnail markup and only need the player:
@@ -1779,7 +1878,7 @@ Walking the chain costs a real failed request per candidate, which is why
 callers that hold an event record pass ``hasAlarmFrame`` (refs #331). The
 default chain starts at ``alarm``, and ZoneMinder answers 404 for an alarm
 frame it never recorded, so a list of such events spends one 404 each before
-falling through to ``snapshot``. A reverse proxy reads that as an attack; one
+falling through to ``snapshot``. A reverse proxy can read that as an attack; one
 reporter's proxy banned them for it. ``eventHasAlarmFrame`` answers from
 ``AlarmFrames``, a required field on ``EventSchema`` that every list response
 already carries, so the check costs no request of its own. Branch on that count
@@ -1842,7 +1941,7 @@ Click-and-hold repeats the action on every button.
 
 .. code:: tsx
 
-   const zoomPan = useZoomPan({ maxScale: 4 });
+   const zoomPan = useZoomPan();
 
    <div ref={zoomPan.ref}>
      <div ref={zoomPan.innerRef}>{/* zoomable content */}</div>
@@ -1855,8 +1954,7 @@ without the two refs (``const { ref, innerRef, ...controls } = useZoomPan()``)
 when the compiler lint is in play: handing a component an object that still
 carries refs trips ``react-hooks/refs``.
 
-The buttons are an accessory, never the interaction itself. ``useZoomPan``
-binds wheel zoom, pinch, drag-to-pan, and arrow-key pan to the ``ref``
+Besides the buttons, ``useZoomPan`` binds wheel zoom, pinch, drag-to-pan, and arrow-key pan to the ``ref``
 container through ``@use-gesture``, whose binding effect runs on every render
 and reads the ref as it goes. ``ref`` is therefore a callback ref that also
 stores the node in state: a container rendered through a portal (the frame
@@ -1981,7 +2079,9 @@ is visible.
 Global chrome
 ~~~~~~~~~~~~~
 
-Four components mount once, under the router, and serve every page.
+``NotificationHandler``, ``KeyboardShortcuts``, and ``CommandPalette`` mount
+once directly under the router in ``App.tsx``. ``AppLayout`` is the layout
+route that wraps every page except first-profile setup.
 
 ``components/KeyboardShortcuts.tsx``: single letters jump to each menu section
 (``d`` Dashboard, ``m`` Montage, ``e`` Events, ``v`` Monitors, ``t`` Timeline,
@@ -2008,7 +2108,8 @@ navigation, reorder mode, and user controls live. The mobile menu button sits
 on the left so it matches the side the drawer opens from. ``LanguageSwitcher``
 is a self-contained dropdown in the ``SidebarContent`` footer, next to the
 theme and lock controls, because language is a set-once control that does not
-belong in the header.
+belong in the header. Its entries come from ``useLanguageOptions``, the same
+hook the Settings picker uses, so both list the languages in one order.
 
 Sidebar order is per profile. An edit mode (the pencil icon) lets a user drag
 menu items; the order is saved to ``ProfileSettings.sidebarNavOrder`` as an
@@ -2031,7 +2132,7 @@ it does, the class list before the ``|`` picks the icon for an extra
 detected-objects row (``detectedClassInfo``); the notes text itself is never
 rendered there.
 
-Adding a New Shared Service
+Adding a new shared service
 ---------------------------
 
 Pick the directory by what the code depends on, not by what it is about.
@@ -2044,7 +2145,7 @@ primitives, ``components/common/`` for shared app-level components, and
 import a store: invert it with the gate pattern (``api/store-gates.ts``) and
 keep ``npx madge --circular`` at zero.
 
-A new store carries obligations the other directories do not. Profile-scoped
+Profile-scoped
 preferences belong on ``ProfileSettings`` behind ``getProfileSettings`` and
 ``updateProfileSettings`` rather than in a store of their own (the Settings
 contract), every coercion and default goes in ``mergeProfileSettings``, and a
@@ -2059,6 +2160,6 @@ Logging, HTTP, and Date and time contracts, plus C5 (``lib/`` placement), all
 constrain a new shared module. Write the test first, next to the source in
 ``__tests__/`` (:doc:`06-testing-strategy`).
 
-Then document it here connected to behavior: say what a user can do because
+Document it here: say what a user can do because
 this code exists, and give one example taken from a real call site. If the new
 module sits on a path that :doc:`call-flows` traces, update the trace too.

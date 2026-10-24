@@ -48,6 +48,23 @@ describe('Monitors API', () => {
     vi.mocked(getExcludedMonitorIds).mockReturnValue([]);
   });
 
+  // The order is applied here, not per page, so the grid, the montage and
+  // live-view stepping cannot disagree about it (refs #527).
+  it('orders the list by Sequence', async () => {
+    mockGet.mockResolvedValue({
+      data: {
+        monitors: [
+          { Monitor: { Id: '1', Name: 'A', Sequence: '10' } },
+          { Monitor: { Id: '2', Name: 'B', Sequence: '2' } },
+        ],
+      },
+    });
+
+    const response = await getMonitors(mockClient, pid);
+
+    expect(response.monitors.map((m) => m.Monitor.Id)).toEqual(['2', '1']);
+  });
+
   it('fetches monitors list', async () => {
     mockGet.mockResolvedValue({ data: { monitors: [{ Monitor: { Id: '1' } }] } });
 

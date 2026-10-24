@@ -23,7 +23,7 @@ import {
 } from './types';
 import { mapMonitorData } from './mappers';
 import { log, LogLevel } from '../../lib/logger';
-import { filterExcludedMonitors } from '../../lib/monitor/filters';
+import { filterExcludedMonitors, sortMonitors } from '../../lib/monitor/filters';
 import { getExcludedMonitorIds } from '../../lib/profile/profile-settings';
 
 // Pull a full page of monitors in one request; ZoneMinder installs rarely have
@@ -71,7 +71,8 @@ export async function getMonitors(
     monitors = filterExcludedMonitors(monitors, getExcludedMonitorIds(profileId));
   }
 
-  return { monitors };
+  // Same order as the legacy backend (refs #527).
+  return { monitors: sortMonitors(monitors) };
 }
 
 export async function getMonitor(client: ApiClient, monitorId: string): Promise<MonitorData> {

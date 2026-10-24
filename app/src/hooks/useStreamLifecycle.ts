@@ -44,6 +44,37 @@ interface StreamCleanupParams {
 }
 
 /**
+ * Send one CMD_QUIT and surface what ZM says about it.
+ *
+ * ZM answers with 200 and puts the fault in the body, so discarding the
+ * response hides a plain-language server diagnosis. "Socket ... does not exist
+ * ... either zms did not run, or zms exited early" means nothing was streaming
+ * behind this connkey, which is what separates a client-side queueing problem
+ * from a server that never started zms; six rounds of #507 went on inferring
+ * it. Never log `controlUrl`: it carries the access token.
+ */
+async function quitAndReport(
+  controlUrl: string,
+  timeoutMs: number | undefined,
+  logFn: ComponentLogger,
+  monitorId: string | undefined,
+  connKey: number,
+): Promise<void> {
+  try {
+    const response = await httpGet<{ message?: string }>(controlUrl, { timeoutMs });
+    const message = response.data?.message;
+    if (message) {
+      logFn(`zms rejected CMD_QUIT: ${message}`, LogLevel.WARN, {
+        monitorId,
+        connkey: connKey,
+      });
+    }
+  } catch {
+    // Silently ignore - server connection may already be closed
+  }
+}
+
+/**
  * Send CMD_QUIT for a stream and clear its stored connkey. Shared by the
  * unmount cleanup and the profile-switch teardown registry so both build the
  * exact same per-server quit URL. `reason` only affects the log line. Resolves
@@ -52,7 +83,7 @@ interface StreamCleanupParams {
 async function quitStreamForParams(
   params: StreamCleanupParams,
   logFn: ComponentLogger,
-  reason: 'unmount' | 'profile-switch' | 'disable' | 'view-mode',
+  reason: 'unmount' | 'profile-switch' | 'disable' | 'view-mode' | 'scale',
 ): Promise<void> {
   if (
     params.viewMode !== 'streaming' ||
@@ -88,11 +119,13 @@ async function quitStreamForParams(
     store.clearConnKey(params.cacheKey);
   }
 
-  try {
-    await httpGet(controlUrl, { timeoutMs: params.cmdQuitTimeoutMs });
-  } catch {
-    // Silently ignore - server connection may already be closed
-  }
+  await quitAndReport(
+    controlUrl,
+    params.cmdQuitTimeoutMs,
+    logFn,
+    params.monitorId,
+    params.connKey,
+  );
 }
 
 export interface UseStreamLifecycleOptions {
@@ -125,6 +158,14 @@ export interface UseStreamLifecycleOptions {
    * Omitted callers keep the pre-existing monitorId-only key.
    */
   profileId?: ProfileId | null;
+  /**
+   * The `scale=` this stream is currently asking zms for. A running nph-zms
+   * keeps sending the size it was started at, so a change here is a different
+   * stream and not a different frame: the old process is quit and a fresh key
+   * minted, exactly as a view-mode flip does. Zooming in raises it and the
+   * Stream scale setting changes it (refs #478).
+   */
+  scale?: number;
 }
 
 export interface UseStreamLifecycleReturn {
@@ -167,6 +208,7 @@ export function useStreamLifecycle({
   enabled = true,
   minStreamingPort,
   profileId,
+  scale,
 }: UseStreamLifecycleOptions): UseStreamLifecycleReturn {
   const regenerateConnKey = useMonitorStore((state) => state.regenerateConnKey);
 
@@ -245,9 +287,13 @@ export function useStreamLifecycle({
         }),
       );
 
-      httpGet(controlUrl, { timeoutMs: cmdQuitTimeoutMs }).catch(() => {
-        // Silently ignore errors - connection may already be closed
-      });
+      void quitAndReport(
+        controlUrl,
+        cmdQuitTimeoutMs,
+        logFn,
+        monitorId,
+        prevConnKeyRef.current,
+      );
     }
 
     isInitialMountRef.current = false;
@@ -316,11 +362,11 @@ export function useStreamLifecycle({
   // Both directions then mint a fresh key. The new mode needs one (a snapshot
   // URL carries a connkey too), and reusing the quit key risks colliding with
   // whatever server-side state it left behind.
-  const prevStreamIdentityRef = useRef({ viewMode, monitorId, enabled, minStreamingPort });
+  const prevStreamIdentityRef = useRef({ viewMode, monitorId, enabled, minStreamingPort, scale });
   useEffect(() => {
     const prev = prevStreamIdentityRef.current;
-    prevStreamIdentityRef.current = { viewMode, monitorId, enabled, minStreamingPort };
-    if (prev.viewMode === viewMode) return;
+    prevStreamIdentityRef.current = { viewMode, monitorId, enabled, minStreamingPort, scale };
+    if (prev.viewMode === viewMode && prev.scale === scale) return;
     // Only a mode flip on an otherwise unchanged stream is this effect's to
     // handle. When the enabled flag moved in the same commit, the disable
     // teardown or the regeneration effect already owns that key. When the
@@ -358,7 +404,7 @@ export function useStreamLifecycle({
           minStreamingPort: prev.minStreamingPort,
         },
         logFn,
-        'view-mode',
+        prev.viewMode === viewMode ? 'scale' : 'view-mode',
       );
     }
 
@@ -370,7 +416,7 @@ export function useStreamLifecycle({
     // current stream was opened on, even when it changes without a flip (the
     // force-disable-multi-port setting does that).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, monitorId, enabled, minStreamingPort]);
+  }, [viewMode, monitorId, enabled, minStreamingPort, scale]);
 
   // Capture the live media element on every render. The unmount cleanup runs as
   // a passive effect, by which point React has already nulled mediaRef, so we
@@ -441,9 +487,7 @@ export function useStreamLifecycle({
       key.toString(),
       { token: accessToken || undefined, minStreamingPort, monitorId },
     );
-    httpGet(controlUrl, { timeoutMs: cmdQuitTimeoutMs }).catch(() => {
-      // Silently ignore - server connection may already be closed
-    });
+    void quitAndReport(controlUrl, cmdQuitTimeoutMs, logFn, monitorId, key);
   };
 
   // Force-regenerate. Optionally sends CMD_QUIT for the previous connkey first

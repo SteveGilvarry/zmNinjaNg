@@ -29,7 +29,6 @@ let archiveToggled = false;
 let detailArchiveToggled = false;
 let detailFavoriteToggled = false;
 let downloadClicked = false;
-let hoverPerformed = false;
 
 // Event List Steps
 Then('I should see events list or empty state', async ({ page }) => {
@@ -226,22 +225,6 @@ When('I click into the first event if events exist', async ({ page }) => {
   }
 });
 
-When('I hover the first event thumbnail if events exist', async ({ page }) => {
-  if (await serverHasEvents()) {
-    const firstThumb = page.getByTestId('event-thumbnail').first();
-    await firstThumb.hover();
-    hoverPerformed = true;
-  }
-});
-
-Then('I should see the enlarged event thumbnail preview if hover was performed', async ({ page }) => {
-  if (!hoverPerformed) return;
-  const preview = page.getByTestId('event-thumbnail-hover-preview');
-  await expect(preview).toBeVisible({ timeout: 2000 });
-  const box = await preview.boundingBox();
-  expect(box?.width).toBeGreaterThanOrEqual(350);
-});
-
 When('I navigate back if I clicked into an event', async ({ page }) => {
   if (await serverHasEvents()) {
     await page.goBack();
@@ -297,6 +280,55 @@ When('I apply event filters', async ({ page }) => {
 // uncontrolled), and the open panel sits over the top of the event list. Any
 // step that then clicks a card is clicking through it and never lands, so the
 // popover must be dismissed first (refs #237).
+// Typing into a preset-populated date field (refs #495). The delay matters:
+// the bug needed a React commit between the two keystrokes, which is why the
+// reporter could sometimes beat it by typing fast.
+When('I type a month into the start date field', async ({ page }) => {
+  const input = page.getByTestId('events-start-date');
+  await input.scrollIntoViewIfNeeded();
+  await expect(input).not.toHaveValue('');
+  await input.focus();
+  await input.pressSequentially('12', { delay: 200 });
+});
+
+When('I move focus to the end date field', async ({ page }) => {
+  // Marked so the next step can tell a surviving panel from a rebuilt one:
+  // the page used to tear this panel down and hand focus back to Apply.
+  await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="events-filter-panel"]') as HTMLElement | null;
+    if (panel) panel.dataset.e2eMark = 'kept';
+  });
+  await page.getByTestId('events-end-date').click();
+});
+
+Then('the panel should still be the one I was editing, with the end date focused', async ({ page }) => {
+  const state = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="events-filter-panel"]') as HTMLElement | null;
+    const active = document.activeElement as HTMLElement | null;
+    return { mark: panel?.dataset.e2eMark ?? 'REBUILT', active: active?.getAttribute('data-testid') ?? 'none' };
+  });
+  expect(state.mark).toBe('kept');
+  expect(state.active).toBe('events-end-date');
+});
+
+Then('the start date field should hold the month I typed', async ({ page }) => {
+  await expect(page.getByTestId('events-start-date')).toHaveValue(/^\d{4}-12-/);
+});
+
+When('I hide linked events', async ({ page }) => {
+  const hide = page.getByTestId('events-linked-hide');
+  await hide.scrollIntoViewIfNeeded();
+  await hide.click();
+  await expect(hide).toHaveAttribute('aria-pressed', 'true');
+});
+
+Then('linked events should still be hidden', async ({ page }) => {
+  const hide = page.getByTestId('events-linked-hide');
+  await hide.waitFor({ state: 'visible', timeout: testConfig.timeouts.element });
+  await expect(hide).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('events-linked-all')).toHaveAttribute('aria-pressed', 'false');
+});
+
 When('I close the events filter panel', async ({ page }) => {
   const panel = page.getByTestId('events-filter-panel');
   // Escape is also the global back shortcut, so it only gets pressed when
@@ -366,6 +398,22 @@ function hashSearchParams(url: string): URLSearchParams {
   const queryString = afterHash.split('?')[1] ?? '';
   return new URLSearchParams(queryString);
 }
+
+When('I set auto-refresh to {int} seconds', async ({ page }, seconds: number) => {
+  const input = page.getByTestId('settings-auto-refresh');
+  await input.waitFor({ state: 'visible', timeout: testConfig.timeouts.element });
+  await input.fill(String(seconds));
+  await input.blur();
+});
+
+Then('the quick range end time should move forward on its own', async ({ page }) => {
+  await expect.poll(() => hashSearchParams(page.url()).get('endDateTime'), {
+    timeout: testConfig.timeouts.transition,
+  }).toBeTruthy();
+  const first = hashSearchParams(page.url()).get('endDateTime')!;
+  // One 10 s tick plus slack for the fetch; nothing is pressed in between.
+  await expect.poll(() => hashSearchParams(page.url()).get('endDateTime')! > first, { timeout: 25_000 }).toBe(true);
+});
 
 Then('the date filter should be gone from the URL but the monitor filter should remain', async ({ page }) => {
   await expect.poll(() => hashSearchParams(page.url()).has('startDateTime'), {
@@ -529,11 +577,15 @@ Then('I should see the event marked as archived if action was taken', async ({ p
     return;
   }
 
+  // Archived state is carried by the icon's SHAPE, not a fill: EventCard
+  // swaps Archive for ArchiveRestore because a solid box loses its lid at
+  // this size and colour alone says nothing to a colourblind reader. The
+  // component exposes a testid per state for exactly this assertion; the old
+  // /fill-primary/ check was left behind by that change.
   const firstEventCard = page.getByTestId('event-card').first();
   const archiveButton = firstEventCard.getByTestId('event-archive-button');
-  const archiveIcon = archiveButton.locator('svg');
 
-  await expect(archiveIcon).toHaveClass(/fill-primary/);
+  await expect(archiveButton.getByTestId('event-archive-icon-on')).toBeVisible();
 });
 
 Then('I should see the event not marked as archived if action was taken', async ({ page }) => {
@@ -544,9 +596,8 @@ Then('I should see the event not marked as archived if action was taken', async 
 
   const firstEventCard = page.getByTestId('event-card').first();
   const archiveButton = firstEventCard.getByTestId('event-archive-button');
-  const archiveIcon = archiveButton.locator('svg');
 
-  await expect(archiveIcon).not.toHaveClass(/fill-primary/);
+  await expect(archiveButton.getByTestId('event-archive-icon-off')).toBeVisible();
 });
 
 When('I archive the event from detail page if on detail page', async ({ page }) => {
@@ -569,16 +620,16 @@ When('I archive the event from detail page if on detail page', async ({ page }) 
 
 Then('I should see the detail archive button active if action was taken', async ({ page }) => {
   if (!detailArchiveToggled) return;
+  // Same shape-not-fill conveyance as the card (EventDetail swaps Archive for
+  // ArchiveRestore), with a testid per state.
   const archiveBtn = page.getByTestId('event-detail-archive');
-  const icon = archiveBtn.locator('svg').first();
-  await expect(icon).toHaveClass(/fill-current/);
+  await expect(archiveBtn.getByTestId('event-detail-archive-icon-on')).toBeVisible();
 });
 
 Then('I should see the detail archive button inactive if action was taken', async ({ page }) => {
   if (!detailArchiveToggled) return;
   const archiveBtn = page.getByTestId('event-detail-archive');
-  const icon = archiveBtn.locator('svg').first();
-  await expect(icon).not.toHaveClass(/fill-current/);
+  await expect(archiveBtn.getByTestId('event-detail-archive-icon-off')).toBeVisible();
 });
 
 When('I enable favorites only filter', async ({ page }) => {
@@ -683,9 +734,9 @@ Then('any relative time labels in the list read as a duration', async ({ page })
 
   // Assert the first chip is visible and shows a recognisable relative-time string.
   // Pattern covers Intl.RelativeTimeFormat narrow output ("ago", "vor", "hace", "il y a", "前")
-  // and the app's now translations across all 5 supported languages:
-  // en: "now", de: "jetzt", es: "ahora", fr: "maintenant", zh: "现在".
-  const relativeTimePattern = /(ago|vor|hace|il y a|前|now|jetzt|ahora|maintenant|现在)/i;
+  // and the app's now translations across all 7 supported languages:
+  // en: "now", de: "jetzt", es: "ahora", fr: "maintenant", it: "ora", ru: "сейчас", zh: "现在".
+  const relativeTimePattern = /(ago|vor|hace|il y a|ora|назад|сейчас|前|now|jetzt|ahora|maintenant|现在)/i;
   const firstChip = chips.first();
   await expect(firstChip).toBeVisible();
   const text = await firstChip.innerText();
@@ -723,6 +774,20 @@ Then('any relative time labels in the montage read as a duration', async ({ page
   const text = await firstChip.innerText();
   expect(text.trim()).not.toBe('');
   expect(text).toMatch(relativeTimePattern);
+});
+
+When('I toggle the events thumbnail labels', async ({ page }) => {
+  const toggle = page.getByTestId('events-thumbnail-labels-toggle');
+  const wasPressed = (await toggle.getAttribute('aria-pressed')) === 'true';
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', String(!wasPressed));
+});
+
+Then('the events montage shows no relative time labels', async ({ page }) => {
+  // The tiles stay; only the text over their images goes (refs #525).
+  const grid = page.getByTestId('events-montage-grid');
+  await expect(grid).toBeVisible();
+  await expect(grid.getByTestId('event-montage-relative-time')).toHaveCount(0);
 });
 
 When('I favorite the event from detail page if on detail page', async ({ page }) => {

@@ -1,9 +1,10 @@
 Application Lifecycle
 =====================
 
-How the app runs from launch to shutdown, a runtime map of zmNinjaNg.
+How zmNinjaNg starts, bootstraps a profile, and keeps running in the foreground
+and background.
 
-Entry Point (``index.html`` to ``main.tsx``)
+Entry point (``index.html`` to ``main.tsx``)
 --------------------------------------------
 
 Everything starts at ``app/index.html``, the container for the React app. The
@@ -23,13 +24,13 @@ it; the page loads ``src/main.tsx``; and ``main.tsx`` finds the
 Both names are imported directly: ``createRoot`` from ``react-dom/client`` and
 ``StrictMode`` from ``react``. ``StrictMode`` deliberately mounts every
 component twice in development, running each effect's setup, then its cleanup,
-then its setup again. That matters more here than in most apps, because effects
+then its setup again. That matters because effects
 in this codebase open MJPEG streams and WebSocket connections. Anything that
 connects on mount has to survive being torn down and reconnected immediately, so
-several hooks guard or delay their connect for exactly this reason.
+several hooks guard or delay their connect for this reason.
 ``StrictMode`` has no effect in a production build.
 
-Bootstrapping Phase (``App.tsx``)
+Bootstrapping phase (``App.tsx``)
 ---------------------------------
 
 When ``<App />`` renders, the app is not yet ready to use. It must
@@ -51,7 +52,7 @@ web/Electron.
 ``onRehydrateStorage`` and ``services/profile-initialization.ts`` picks up from
 there.
 
-Profile Bootstrap
+Profile bootstrap
 ~~~~~~~~~~~~~~~~~
 
 Once storage is rehydrated and a profile exists, ``isBootstrapping`` becomes
@@ -77,15 +78,36 @@ responsive. It runs in order:
 4. ``bootstrapTimezone`` fetches the server's timezone.
 5. ``bootstrapZmsPath`` derives the CGI URL from the server's ZMS path.
 6. ``bootstrapGo2RTCPath`` picks up the go2rtc path if the server publishes one.
-7. ``bootstrapMultiPortStreaming`` reads ``MIN_STREAMING_PORT``.
+7. ``bootstrapMultiPortStreaming`` reads ``MIN_STREAMING_PORT`` and returns it.
+8. ``bootstrapViewMode`` picks the Streaming Mode a brand-new profile starts in,
+   from that port and the server's monitor count.
 
-Every one of those seven wraps its own body in ``try``/``catch`` and logs a
+Step 8 only runs while the profile's ``viewModeChosen`` flag is unset. Neither
+the profile's bucket (its settings object in the settings store) nor
+``viewMode`` itself is the signal: ``lastRoute``, the theme, or
+the self-signed certificate flag can create the bucket before the first
+bootstrap ever runs (the first profile is only bootstrapped on the next
+launch, and ``ProfileForm`` writes the certificate flag before switching to a
+self-signed profile), and every bucket write copies ``DEFAULT_SETTINGS`` in, so
+``viewMode`` is present from the first write. The user's toggle and the bootstrap both set
+``viewModeChosen`` alongside ``viewMode``; from then on the mode belongs to the
+user, so a later bootstrap leaves it alone even if the server has grown since. The step honors the profile's
+``forceDisableMultiPort`` override the same way Settings does, and when the
+monitor count cannot be fetched and multi-port is off it writes nothing, so the
+merge default applies until the next bootstrap can decide. The rule itself is
+``recommendViewMode`` (``lib/monitor/view-mode-recommendation.ts``): five or
+fewer monitors, or multi-port streaming at any count, means streaming; anything
+else means snapshot. Settings shows the same call's answer as a hint under the
+Streaming Mode row, which is why the rule lives in a pure function rather than
+inside the bootstrap step.
+
+Every one of those eight wraps its own body in ``try``/``catch`` and logs a
 warning on failure. None of them rethrows, so a step that fails does not stop
 the next one, and the app finishes bootstrapping in a degraded state rather
 than not at all. That includes authentication: a login failure is logged as
 "this might be OK if server does not require auth" and the sequence continues,
-because a public ZoneMinder server is a real configuration. What that buys is
-also what it costs, since a wrong password and a public server look identical
+because a public ZoneMinder server is a real configuration. The cost is that a
+wrong password and a public server look identical
 from here until the first authenticated query returns 401.
 
 Two timers bound the whole thing, both from ``BOOTSTRAP_TIMEOUTS``:
@@ -93,7 +115,7 @@ Two timers bound the whole thing, both from ``BOOTSTRAP_TIMEOUTS``:
 of the same length flips ``isBootstrapping`` to ``false`` so the overlay cannot
 outlive it.
 
-Bootstrap Server Map
+Bootstrap server map
 ~~~~~~~~~~~~~~~~~~~~
 
 After authentication, the bootstrap process calls
@@ -109,18 +131,18 @@ For single-server setups the map is empty. All URL lookups in
 ``resolveMonitorUrls`` and ``getPortalUrlForMonitor`` return the
 profile's default URLs when the map is empty or a ServerId is not found.
 
-Bootstrap Cancellation
+Bootstrap cancellation
 ~~~~~~~~~~~~~~~~~~~~~~
 
 If the server is unreachable or bootstrap takes too long, users can
-cancel:
+cancel.
 
 The **Cancel** button on the bootstrap overlay calls ``cancelBootstrap()``,
 which clears ``currentProfileId``. With no active profile the router sends the
 user to ``/profiles`` to pick another one, or to ``/profiles/new`` when none
 exist.
 
-Initialization Complete
+Initialization complete
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Once bootstrap completes (or is cancelled):
@@ -134,37 +156,35 @@ Once bootstrap completes (or is cancelled):
   - **Profiles exist, none active**: Redirects to ``/profiles`` to pick one.
   - **No profiles at all**: Redirects to ``/profiles/new``.
 
-Authentication Flow
+Authentication flow
 -------------------
 
-zmNinjaNg handles authentication differently than a typical SaaS app because
-it connects to potentially *any* ZoneMinder server, each with different
+zmNinjaNg can connect to any ZoneMinder server, and each server has its own
 auth requirements.
 
-Token Exchange
+Token exchange
 ~~~~~~~~~~~~~~
 
 On login, or when the app wakes up:
 
-1. **Credentials**: ``bootstrapAuth`` asks the profile store for the decrypted
+1. Credentials: ``bootstrapAuth`` asks the profile store for the decrypted
    password (``getDecryptedPassword``) and passes it with the profile's
    username to the auth store's ``login()``. The refresh token itself never
    sits in the persisted blob: ``stores/auth.ts`` reads and writes it through
    ``lib/security/secureStorage.ts``, and drops it rather than falling back to
    plaintext when secure storage is unavailable.
-2. **Login API**: ``login()`` in ``api/auth.ts`` posts form-encoded credentials
+2. Login API: ``login()`` in ``api/auth.ts`` posts form-encoded credentials
    to ``/host/login.json``. ZoneMinder wants a form body here, not JSON, so the
    call goes through ``client.postForm`` rather than the usual JSON path.
-3. **Response**: Server returns ``access_token`` and ``refresh_token``, which
+3. Response: Server returns ``access_token`` and ``refresh_token``, which
    ``LoginResponseSchema.parse`` validates before anything reads them.
-4. **Store**: Tokens are saved to ``useAuthStore`` (in memory mostly,
-   refresh token persisted).
+4. Store: Tokens are saved to ``useAuthStore``. The access token stays in memory
+   only; the refresh token goes to secure storage, as step 1 says.
 
-``refreshToken()`` in the same file posts to ``/host/login.json`` as well,
-sending the refresh token instead of the credentials. There is one login
-endpoint, not two.
+``refreshToken()`` in the same file posts to the same ``/host/login.json``
+endpoint, sending the refresh token instead of the credentials.
 
-Refresh Loop
+Refresh loop
 ~~~~~~~~~~~~
 
 Access tokens expire on a schedule the ZoneMinder server chooses. The app has to
@@ -178,8 +198,7 @@ replace one before it lapses, without the user noticing.
   it calls ``getFreshAccessToken()``.
 - **Why the visibility check**: on mobile and in throttled browser tabs the
   interval timer stops firing while backgrounded, so a token can lapse with no
-  check having run. The token is refreshed on the way back in, not on a timer
-  that was asleep.
+  check having run.
 - **Why one shared call**: the timer, a component's proactive refresh, and a
   401 recovery can all want a new token at once. ``refreshAccessToken`` in
   ``stores/auth.ts`` keeps a single in-flight promise, so concurrent callers
@@ -193,11 +212,10 @@ replace one before it lapses, without the user noticing.
   they were on, and the next query needing auth fails with a 401 that
   ``resolveQueryError`` turns into a localized prompt to re-authenticate.
 
-Steady State
+Steady state
 ------------
 
-Once logged in and on the Dashboard, several background processes keep
-the app alive.
+Once logged in and on the Dashboard, several timers refresh data.
 
 Every interval below except the token check comes from
 ``BANDWIDTH_SETTINGS`` in ``lib/zmninja-ng-constants.ts``, read through
@@ -205,23 +223,32 @@ Every interval below except the token check comes from
 switching the profile to low-bandwidth mode slows all of them at once. Both
 values are given.
 
-1. **Token Refresh**: Background timer checks token expiry every 60
+1. Token refresh: Background timer checks token expiry every 60
    seconds (``ZM_INTEGRATION.tokenCheckInterval``) and refreshes once within 30
    minutes of expiry (``ZM_INTEGRATION.accessTokenLeewayMs``). This one is not
-   bandwidth-scaled: a lapsed token breaks everything, so it is not a knob.
-2. **Event Polling**: Dashboard event widgets poll on
+   bandwidth-scaled: once the token lapses, every authenticated API call fails
+   with a 401, so it is not a knob.
+2. Event polling: Dashboard event widgets poll on
    ``eventsWidgetInterval`` (30s / 60s). The monitor-detail recent-events list
    uses ``monitorRecentEventsInterval`` (30s / 60s).
-3. **Monitor Status**: The monitor list polls ``monitorStatusInterval``
+3. Monitor status: The monitor list polls ``monitorStatusInterval``
    (20s / 40s). Alarm state on the Monitor Detail page polls the faster
-   ``alarmStatusInterval`` (5s / 10s), because an alarm the user cannot see
-   within a few seconds is not worth showing.
-4. **Stream Keep-Alive**: Streaming connections (``useMonitorStream``, via
+   ``alarmStatusInterval`` (5s / 10s).
+4. Stream keep-alive: Streaming connections (``useMonitorStream``, via
    the ``useStreamLifecycle`` hook it composes) monitor their own health. If a
    stream dies, they reconnect with a fresh connection key (``connkey``),
    releasing the dead one with ``ZMS_COMMANDS.cmdQuit`` first so ZMS does not
-   leak the old process.
-5. **WebSocket Keepalive & Reconnect**: The notification WebSocket
+   leak the old process. The requested ``scale`` is part of that connection's
+   identity: a running nph-zms keeps sending the size it started at, so
+   changing the scale quits the key and mints a new one rather than re-pointing
+   the ``<img>``. Zooming into a feed does that, asking for
+   ``ZMS_FULL_SCALE`` while zoomed and dropping back to the profile's Stream
+   scale on reset. The frame gate in ``useMonitorStream`` holds the picture
+   already on screen across that swap, the same way it does across a snapshot
+   refresh, and gives up after ``plannedRestartHoldMs`` so a restart that never
+   produces a frame stops standing in for a live one. Both the scale change and
+   the CMD_QUIT it triggers are logged.
+5. WebSocket keepalive and reconnect: The notification WebSocket
    (``services/notifications.ts``) sends a version-request ping every
    ``wsKeepaliveInterval`` (60s / 120s) to maintain the connection. On
    disconnection, it reconnects automatically using exponential backoff with
@@ -239,37 +266,34 @@ values are given.
    ``useNotificationPushSetup`` (FCM token initialization on mobile), and
    ``useNotificationDelivered`` (cold start notification processing and
    resume badge sync)
-6. **Daemon Status**: Server page checks ZoneMinder daemon health on
+6. Daemon status: Server page checks ZoneMinder daemon health on
    ``daemonCheckInterval`` (30s / 60s)
 
 For a reference of all timers, polling intervals, and scheduled
 actions across the application, see :doc:`07-api-and-data-fetching`.
 
-Mobile Lifecycle (Capacitor)
+Mobile lifecycle (Capacitor)
 ----------------------------
-
-On iOS and Android, the app has unique lifecycle states handled by the
-OS.
 
 Backgrounding
 ~~~~~~~~~~~~~
 
-When the user swipes the app away (but doesn't close it):
+When the user switches to another app without closing this one:
 
 Capacitor fires ``pause`` and ``appStateChange``, and JavaScript execution
 mostly stops. Intervals stop firing, so anything that depends on a timer is
 stale on return.
 
 Nothing explicitly pauses the MJPEG streams. The OS suspends the webview, the
-socket goes quiet, and the stream is simply dead when the app comes back.
-Recovery happens on resume, not on the way out.
+socket goes quiet, and the stream is dead when the app comes back.
 
-The montage while aggregating is the one exception, and only when
+The montage on an aggregate (a virtual profile that spans several servers,
+such as "All Servers") is the one exception, and only when
 ``allModePauseHidden`` is on: ``useHiddenPause`` fires
 ``MONTAGE_GRID.pauseHiddenGraceMs`` after the page goes hidden and disables
 each tile's stream hooks, which CMD_QUITs the connkey instead of leaving the
 server's ``nph-zms`` process running until it notices the socket is gone. See
-:doc:`04-pages-and-views` for the rest of the All-mode guardrails.
+:doc:`04-pages-and-views` for the other limits the montage applies on an aggregate.
 
 ``App.tsx`` flushes the log buffer on ``pause``, so entries are not lost if the
 OS kills the process while it is backgrounded.
@@ -279,7 +303,6 @@ Resuming
 
 When the user re-opens the app:
 
-- **State**: App comes to Foreground.
 - **Streams**: ``useVisibilityResume`` fires and ``useMonitorStream`` mints a
   fresh ``connkey`` and rebinds. It debounces on ``minHiddenMs`` (1500ms by
   default) so that a quick alt-tab does not trigger a reconnect storm. On native
@@ -305,20 +328,20 @@ When the user re-opens the app:
   store, then clears the native badge via
   ``FirebaseMessaging.removeAllDeliveredNotifications()``.
 
-Note two things resume does **not** do. There is no idle timeout: the app does
-not track a last-interaction timestamp and does not re-lock after a period
-away. And biometric authentication is not a resume gate. Kiosk lock is
+Resume has no idle timeout: the app does not track a last-interaction timestamp
+and does not re-lock after a period away. Biometric authentication is not a
+resume gate either. Kiosk lock is
 user-initiated (``useKioskLock``, from the sidebar or the fullscreen montage
 controls), and ``KioskOverlay`` offers biometrics only as a way to dismiss a
 lock the user already set. ``useKioskStore`` is ephemeral and resets to
 unlocked on app restart.
 
-Navigation Lifecycle
+Navigation lifecycle
 --------------------
 
 Navigation is ``react-router-dom``, and ``App.tsx`` mounts it as a
-``HashRouter`` rather than a ``BrowserRouter``. That is a deployment
-constraint, not a preference. Electron and the Capacitor WebViews load the app
+``HashRouter`` rather than a ``BrowserRouter`` because deployment requires
+it. Electron and the Capacitor WebViews load the app
 from ``file://`` or from a static server with no rewrite rule, and a
 ``BrowserRouter`` puts the route in the URL path, so reloading on
 ``/monitors`` asks for a ``/monitors`` document that does not exist and returns
@@ -342,6 +365,6 @@ keyed by profile and filters, precisely because opening an event unmounts the
 page and a purely component-local count would collapse back to the first page
 when the user navigated back.
 
-The one place this bites is scroll position, which is component-local by
+Scroll position is one place this bites, which is component-local by
 default. Persist it to a Zustand store if a screen needs to restore it.
 

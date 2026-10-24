@@ -9,13 +9,20 @@
  * mirrors.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import NotificationSettings from '../NotificationSettings';
 import { useCurrentProfile, useProfileById } from '../../hooks/useCurrentProfile';
 import { useProfileScope } from '../../hooks/useProfileScope';
 import { useNotificationStore } from '../../stores/notifications';
+import { Platform } from '../../lib/platform';
+
+// Platform.isNative is a getter; spy on it rather than assigning.
+let nativeSpy: ReturnType<typeof vi.spyOn> | undefined;
+const pretendNative = () => {
+  nativeSpy = vi.spyOn(Platform, 'isNative', 'get').mockReturnValue(true);
+};
 import { asProfileId, ALL_PROFILES_ID } from '../../api/types';
 import type { Profile } from '../../api/types';
 
@@ -45,8 +52,21 @@ vi.mock('../../api/monitors', () => ({
 vi.mock('../../api/notifications', () => ({
   checkNotificationsApiSupport: vi.fn().mockResolvedValue(true),
 }));
+const pollerState = vi.hoisted(() => ({
+  running: false,
+  listeners: new Set<() => void>(),
+  setRunning(running: boolean) {
+    pollerState.running = running;
+    for (const listener of pollerState.listeners) listener();
+  },
+}));
 vi.mock('../../services/eventPoller', () => ({
-  getEventPoller: () => ({ isRunning: () => false, stop: vi.fn() }),
+  getEventPoller: vi.fn(() => ({ isRunning: () => pollerState.running, stop: vi.fn() })),
+  isEventPollerRunning: vi.fn(() => pollerState.running),
+  subscribeEventPollers: (listener: () => void) => {
+    pollerState.listeners.add(listener);
+    return () => pollerState.listeners.delete(listener);
+  },
   stopEventPoller: vi.fn(),
 }));
 vi.mock('../../components/NotificationBadge', () => ({
@@ -113,5 +133,94 @@ describe('NotificationSettings page - real store render loop regression (refs #3
     );
     expect(maxDepthError).toBe(false);
     onError.mockRestore();
+  });
+});
+
+/**
+ * The direct-mode badge read the toggle, not the outcome. Registration failing
+ * (a server without the endpoint, a rejected token) leaves notificationId
+ * unset and only writes a log line, so the user saw "active", never got a
+ * notification, and had nothing to go on. Refs #392 P11-2.
+ */
+describe('NotificationSettings direct-mode badge reflects registration, not intent', () => {
+  beforeEach(() => {
+    vi.mocked(useCurrentProfile).mockReturnValue({
+      currentProfile: profileA, settings: {} as never, hasProfile: true, isAllMode: false,
+    });
+    vi.mocked(useProfileById).mockImplementation(() => ({ profile: profileA, settings: {} as never }));
+    vi.mocked(useProfileScope).mockReturnValue({
+      mode: 'single', profile: profileA, profiles: [profileA], settings: {} as never,
+    });
+  });
+
+  afterEach(() => {
+    useNotificationStore.setState({ profileSettings: {} });
+    pollerState.running = false;
+    pollerState.listeners.clear();
+    nativeSpy?.mockRestore();
+    nativeSpy = undefined;
+  });
+
+  it('off-native reports the poller, which is how direct mode delivers there', () => {
+    // jsdom is the web platform; no Platform override. The suite's eventPoller
+    // mock reports isRunning() false, so the badge must say the poller is
+    // stopped -- and never the FCM registered/not-registered split, which
+    // cannot happen off-native.
+    useNotificationStore.getState().updateProfileSettings(profileA.id, {
+      enabled: true, notificationMode: 'direct', host: 'a.zm.local', notificationId: null,
+    });
+    renderPage();
+    expect(screen.getByText('notifications.status.direct_poller_stopped').textContent)
+      .toBe('notifications.status.direct_poller_stopped');
+    expect(screen.queryByText('notifications.status.direct_registering')).toBeNull();
+  });
+
+  it('off-native shows polling when the poller runs', () => {
+    pollerState.running = true;
+    useNotificationStore.getState().updateProfileSettings(profileA.id, {
+      enabled: true, notificationMode: 'direct', host: 'a.zm.local', notificationId: null,
+    });
+    renderPage();
+    expect(screen.getByText('notifications.status.direct_polling').textContent)
+      .toBe('notifications.status.direct_polling');
+  });
+
+  // The poller starts asynchronously after the mode switch, so the badge that
+  // read isRunning() during render was stale until an unrelated re-render (the
+  // user navigating away and back) happened to re-read it.
+  it('flips to polling when the poller starts after render, without a remount', () => {
+    useNotificationStore.getState().updateProfileSettings(profileA.id, {
+      enabled: true, notificationMode: 'direct', host: 'a.zm.local', notificationId: null,
+    });
+    renderPage();
+    expect(screen.getByText('notifications.status.direct_poller_stopped').textContent)
+      .toBe('notifications.status.direct_poller_stopped');
+
+    act(() => pollerState.setRunning(true));
+
+    expect(screen.getByText('notifications.status.direct_polling').textContent)
+      .toBe('notifications.status.direct_polling');
+    expect(screen.queryByText('notifications.status.direct_poller_stopped')).toBeNull();
+  });
+
+  it('says not registered when direct push is on but registration never succeeded', () => {
+    pretendNative();
+    useNotificationStore.getState().updateProfileSettings(profileA.id, {
+      enabled: true, notificationMode: 'direct', host: 'a.zm.local', notificationId: null,
+    });
+    renderPage();
+    expect(screen.getByText('notifications.status.direct_registering').textContent)
+      .toBe('notifications.status.direct_registering');
+    expect(screen.queryByText('notifications.status.direct_active')).toBeNull();
+  });
+
+  it('says active once the server has returned a registration id', () => {
+    pretendNative();
+    useNotificationStore.getState().updateProfileSettings(profileA.id, {
+      enabled: true, notificationMode: 'direct', host: 'a.zm.local', notificationId: 42,
+    });
+    renderPage();
+    expect(screen.getByText('notifications.status.direct_active').textContent)
+      .toBe('notifications.status.direct_active');
   });
 });

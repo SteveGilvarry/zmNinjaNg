@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { resolveLastRouteSaveTarget, resolveSwitchDestination } from '../navigation';
+import {
+  layoutShowsMoreBelowCue,
+  resolveLastRouteSaveTarget,
+  resolveStartRoute,
+  resolveSwitchDestination,
+  START_SCREENS,
+  START_SCREEN_LAST_USED,
+} from '../navigation';
 import { ALL_PROFILES_ID, asProfileId, mintVirtualProfileId } from '../../api/types';
 
 const P1 = asProfileId('p1');
@@ -88,5 +95,73 @@ describe('resolveSwitchDestination', () => {
   // '/' is the index redirect, and it redirects to lastRoute.
   it('never lands on the index redirect', () => {
     expect(resolveSwitchDestination('/')).toBe('/monitors');
+  });
+});
+
+describe('resolveStartRoute', () => {
+  it('opens the screen the user picked, whatever the last session used', () => {
+    expect(resolveStartRoute('/timeline', '/events')).toBe('/timeline');
+    expect(resolveStartRoute('/montage', undefined)).toBe('/montage');
+  });
+
+  it('reopens the last page when the setting is left on last-used', () => {
+    expect(resolveStartRoute(START_SCREEN_LAST_USED, '/events')).toBe('/events');
+  });
+
+  // Last-used has always reopened deep routes, so a remembered monitor comes
+  // back the way it did before this setting existed.
+  it('reopens a remembered entity route under last-used', () => {
+    expect(resolveStartRoute(START_SCREEN_LAST_USED, '/monitors/3')).toBe('/monitors/3');
+  });
+
+  it('falls back to monitors when nothing is remembered', () => {
+    expect(resolveStartRoute(START_SCREEN_LAST_USED, undefined)).toBe('/monitors');
+    expect(resolveStartRoute(START_SCREEN_LAST_USED, '')).toBe('/monitors');
+  });
+
+  // A screen removed from the app, or a hand-edited settings blob, must not
+  // strand the app on a route that renders nothing.
+  it('ignores a screen the picker does not offer', () => {
+    expect(resolveStartRoute('/gone', '/events')).toBe('/events');
+    expect(resolveStartRoute('/settings', '/events')).toBe('/events');
+  });
+
+  it('offers only section views, never an entity or kiosk route', () => {
+    const paths = START_SCREENS.map((screen) => screen.path);
+    expect(paths).toEqual(['/dashboard', '/monitors', '/montage', '/live-activity', '/events', '/timeline']);
+  });
+});
+
+describe('layoutShowsMoreBelowCue', () => {
+  it('shows on pages of stacked sections', () => {
+    for (const path of ['/server', '/settings', '/profiles', '/notifications', '/timeline', '/monitors/3', '/developer-notice']) {
+      expect(layoutShowsMoreBelowCue(path, false), path).toBe(true);
+    }
+  });
+
+  it('shows on lists that scroll in <main>', () => {
+    for (const path of ['/monitors', '/notifications/history', '/live-activity/']) {
+      expect(layoutShowsMoreBelowCue(path, false), path).toBe(true);
+    }
+  });
+
+  // Montage has its own scroll pad and pinch zoom.
+  it('skips montage', () => {
+    expect(layoutShowsMoreBelowCue('/montage', false)).toBe(false);
+  });
+
+  // These scroll inside their own container and mount the cue there; a
+  // second one on <main> would stack on top of it.
+  it('skips pages that mount the cue on their own scroller', () => {
+    for (const path of ['/events/12', '/all/events/p1/12', '/dashboard', '/events', '/logs/']) {
+      expect(layoutShowsMoreBelowCue(path, false), path).toBe(false);
+    }
+  });
+
+  it('gives way to the scroll pad only where the pad is shown', () => {
+    expect(layoutShowsMoreBelowCue('/monitors/3', true)).toBe(false);
+    expect(layoutShowsMoreBelowCue('/all/monitors/p1/3', true)).toBe(false);
+    expect(layoutShowsMoreBelowCue('/timeline', true)).toBe(false);
+    expect(layoutShowsMoreBelowCue('/server', true)).toBe(true);
   });
 });

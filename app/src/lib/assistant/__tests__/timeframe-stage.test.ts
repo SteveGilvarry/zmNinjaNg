@@ -6,7 +6,7 @@
  * warm); interpretation quality is the interpreter's own concern.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { extractTimeframes, scanTimeExpressions, TIMEFRAME_SCHEMA, buildTimeframeSystemLine } from '../timeframe-stage';
+import { resolveTimeframesFromQuestion, scanTimeExpressions, buildTimeframeSystemLine } from '../timeframe-stage';
 import { interpretWhen, resetWindowInterpreterCacheForTests } from '../window-interpreter';
 import type { AssistantProvider } from '../types';
 
@@ -14,18 +14,6 @@ const NOW = new Date('2026-07-16T14:30:00Z');
 const TZ = 'America/New_York';
 const signal = () => new AbortController().signal;
 
-/** A provider whose `complete` routes by the system prompt: the extractor's
- *  prompt says "find the time expressions", the interpreter's says "convert a
- *  human time phrase". Each side returns whatever the test wired for it. */
-function makeProvider(
-  onExtract: (question: string) => string,
-  onInterpret: (phrase: string) => string,
-): AssistantProvider {
-  const complete = vi.fn(async (system: string, text: string) => ({
-    text: system.includes('find the time expressions') ? onExtract(text) : onInterpret(text),
-  }));
-  return { complete } as unknown as AssistantProvider;
-}
 
 describe('scanTimeExpressions', () => {
   it('finds simple day words', () => {
@@ -97,211 +85,95 @@ describe('scanTimeExpressions', () => {
   });
 });
 
-describe('extractTimeframes', () => {
-  beforeEach(() => resetWindowInterpreterCacheForTests());
-
-  it('passes the schema and the question, returns every resolved phrase', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["today","yesterday"],"none":false}',
-      (phrase) => (phrase === 'today' ? '{"daysAgo":0}' : '{"daysAgo":1}'),
-    );
-    const result = await extractTimeframes('today vs yesterday', p, NOW, TZ, signal());
-    expect(result).toEqual({
-      phrases: ['today', 'yesterday'],
-      resolved: [
-        { phrase: 'today', fields: { daysAgo: 0 } },
-        { phrase: 'yesterday', fields: { daysAgo: 1 } },
-      ],
-      abstained: false,
-    });
-
-    const [system, text, , schema] = vi.mocked(p.complete).mock.calls[0];
-    expect(system).toContain('Today is Thursday, 2026-07-16');
-    expect(text).toBe('today vs yesterday');
-    expect(schema).toBe(TIMEFRAME_SCHEMA);
-  });
-
-  it('defaults to today when the question names no time', async () => {
-    const p = makeProvider(
-      () => '{"phrases":[],"none":true}',
-      () => '{"daysAgo":0}',
-    );
-    expect(await extractTimeframes('give me a summary', p, NOW, TZ, signal())).toEqual({
-      phrases: ['today'],
-      resolved: [{ phrase: 'today', fields: { daysAgo: 0 } }],
-      abstained: false,
-    });
-  });
-
-  it('recovers phrases wrapped in prose from an unconstrained backend', async () => {
-    const p = makeProvider(
-      () => 'Sure: {"phrases":["last week"],"none":false} done',
-      () => '{"lastCount":1,"lastUnit":"week"}',
-    );
-    expect((await extractTimeframes('what about last week', p, NOW, TZ, signal())).phrases).toEqual(['last week']);
-  });
-
-  it('abstains when the question named a time but no interpretation resolves', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["blursday"],"none":false}',
-      () => 'no json here',
-    );
-    expect(await extractTimeframes('what happened blursday', p, NOW, TZ, signal())).toEqual({
-      phrases: [],
-      resolved: [],
-      abstained: true,
-    });
-  });
-
-  it('drops only the phrases that fail, keeping the rest', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["today","blursday"],"none":false}',
-      (phrase) => (phrase === 'today' ? '{"daysAgo":0}' : 'garbage'),
-    );
-    expect(await extractTimeframes('today and blursday', p, NOW, TZ, signal())).toEqual({
-      phrases: ['today'],
-      resolved: [{ phrase: 'today', fields: { daysAgo: 0 } }],
-      abstained: false,
-    });
-  });
-
-  it('drops phrases the model parroted from the prompt date line, keeping the real one', async () => {
-    // The model echoes the "Today is Friday, 2026-07-24 ..." line and returns
-    // those as phrases; only "yesterday" was actually in the question. The
-    // parroted ones must never reach the interpreter.
-    const interpret = vi.fn((phrase: string) => (phrase === 'yesterday' ? '{"daysAgo":1}' : '{"daysAgo":0}'));
-    const p = makeProvider(() => '{"phrases":["today","Friday","2026-07-24","yesterday"],"none":false}', interpret);
-    const result = await extractTimeframes('what happened yesterday', p, NOW, TZ, signal());
-    expect(result).toEqual({ phrases: ['yesterday'], resolved: [{ phrase: 'yesterday', fields: { daysAgo: 1 } }], abstained: false });
-    // Only the surviving phrase was interpreted; the three parroted ones were
-    // filtered in code before the loop.
-    expect(interpret).toHaveBeenCalledTimes(1);
-    expect(interpret).toHaveBeenCalledWith('yesterday');
-  });
-
-  it('defaults to today when every phrase was parroted, never abstaining', async () => {
-    // None of these appear in the question, so the filter empties the list;
-    // that is the same as naming no time, which defaults to today (not abstain).
-    const p = makeProvider(
-      () => '{"phrases":["today","Friday","2026-07-24","America/New_York"],"none":false}',
-      () => '{"daysAgo":0}',
-    );
-    expect(await extractTimeframes('any events at my place', p, NOW, TZ, signal())).toEqual({
-      phrases: ['today'],
-      resolved: [{ phrase: 'today', fields: { daysAgo: 0 } }],
-      abstained: false,
-    });
-  });
-
-  it('returns each resolved phrase with the structured window it resolved to', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["last hour"],"none":false}',
-      () => '{"lastCount":1,"lastUnit":"hour"}',
-    );
-    const { resolved } = await extractTimeframes('anything in the last hour', p, NOW, TZ, signal());
-    expect(resolved).toEqual([{ phrase: 'last hour', fields: { lastCount: 1, lastUnit: 'hour' } }]);
-  });
-
-  it('de-dupes phrases that differ only by case', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["today","Today"],"none":false}',
-      () => '{"daysAgo":0}',
-    );
-    const result = await extractTimeframes('today Today', p, NOW, TZ, signal());
-    expect(result.phrases).toEqual(['today']);
-  });
-
-  it('pre-warms interpretWhen so a later resolve of the same phrase is free', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["today"],"none":false}',
-      () => '{"daysAgo":0}',
-    );
-    await extractTimeframes('anything today', p, NOW, TZ, signal());
-    const callsAfterStage = vi.mocked(p.complete).mock.calls.length; // 1 extract + 1 interpret
-
-    const fields = await interpretWhen('today', p, NOW, TZ, signal());
-    expect(fields).toEqual({ daysAgo: 0 });
-    // No new model call: the stage already cached "today" for this day.
-    expect(vi.mocked(p.complete).mock.calls.length).toBe(callsAfterStage);
-  });
-
-  it('falls open to today when extraction itself fails', async () => {
-    const complete = vi.fn(async (system: string) => {
-      if (system.includes('find the time expressions')) throw new Error('offline');
-      return { text: '{"daysAgo":0}' };
-    });
-    const p = { complete } as unknown as AssistantProvider;
-    expect(await extractTimeframes('summary', p, NOW, TZ, signal())).toEqual({
-      phrases: ['today'],
-      resolved: [],
-      abstained: false,
-    });
-  });
-
-  it('keeps scan-found phrases even when the model returns an empty list', async () => {
-    // The decoder drops list members and compact forms nondeterministically; the
-    // scanner owns them, so a compact clock range plus both day words survive even
-    // when the model surfaces nothing. The clock range has no day to anchor it and
-    // does not resolve, yet stays in the allowed list for the model to compose.
-    const p = makeProvider(
-      () => '{"phrases":[],"none":true}',
-      (phrase) => {
-        if (phrase === 'today') return '{"daysAgo":0}';
-        if (phrase === 'yesterday') return '{"daysAgo":1}';
-        return 'no window here';
-      },
-    );
-    const result = await extractTimeframes('Compare 10am-6pm yesterday and today.', p, NOW, TZ, signal());
-    expect(result.abstained).toBe(false);
-    expect(result.phrases).toEqual(['10am-6pm', 'yesterday', 'today']);
-    expect(result.resolved).toEqual([
-      { phrase: 'yesterday', fields: { daysAgo: 1 } },
-      { phrase: 'today', fields: { daysAgo: 0 } },
-    ]);
-  });
-
-  it('keeps scan-found phrases when the model reply is unparseable junk', async () => {
-    const p = makeProvider(
-      () => 'total garbage, no json at all',
-      () => '{"fromDate":"2026-06-01","toDate":"2026-06-30"}',
-    );
-    const result = await extractTimeframes('give me a recap of last month', p, NOW, TZ, signal());
-    expect(result.phrases).toEqual(['last month']);
-    expect(result.abstained).toBe(false);
-  });
-
-  it('proceeds on scan phrases when the extraction model call fails', async () => {
-    const complete = vi.fn(async (system: string) => {
-      if (system.includes('find the time expressions')) throw new Error('offline');
-      return { text: '{"daysAgo":1}' };
-    });
-    const p = { complete } as unknown as AssistantProvider;
-    const result = await extractTimeframes('what happened yesterday', p, NOW, TZ, signal());
-    expect(result.phrases).toEqual(['yesterday']);
-    expect(result.resolved).toEqual([{ phrase: 'yesterday', fields: { daysAgo: 1 } }]);
-    expect(result.abstained).toBe(false);
-  });
-
-  it('unions scan phrases with model phrases the scan could not see', async () => {
-    const p = makeProvider(
-      () => '{"phrases":["letzte woche"],"none":false}',
-      (phrase) => (phrase === 'today' ? '{"daysAgo":0}' : '{"lastCount":1,"lastUnit":"week"}'),
-    );
-    const result = await extractTimeframes('was los today letzte woche', p, NOW, TZ, signal());
-    expect(result.phrases).toEqual(['today', 'letzte woche']);
-  });
-
-  it('propagates an abort instead of swallowing it', async () => {
-    const complete = vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError'));
-    const p = { complete } as unknown as AssistantProvider;
-    await expect(extractTimeframes('today', p, NOW, TZ, signal())).rejects.toThrow('Aborted');
+describe('buildTimeframeSystemLine', () => {
+  it('quotes every resolved label for the answering model to copy', () => {
+    const line = buildTimeframeSystemLine(['today', 'the same day one week back']);
+    expect(line).toContain('"today"');
+    expect(line).toContain('"the same day one week back"');
   });
 });
 
-describe('buildTimeframeSystemLine', () => {
-  it('quotes each resolved phrase for the answering model to copy', () => {
-    expect(buildTimeframeSystemLine(['today', 'January 21'])).toBe(
-      'Timeframes for this question, already resolved (copy these exact phrases into when): "today", "January 21".',
+describe('resolveTimeframesFromQuestion', () => {
+  beforeEach(() => resetWindowInterpreterCacheForTests());
+
+  /** Provider whose complete routes by prompt: the windows interrogation
+   *  says "every time period one QUESTION means"; anything else is the
+   *  per-phrase interpreter (the fallback). */
+  const providerWith = (onWindows: (q: string) => string, onInterpret: (p: string) => string = () => '{"daysAgo":0}') =>
+    ({
+      complete: vi.fn(async (system: string, text: string) => ({
+        text: system.includes('every time period one QUESTION means') ? onWindows(text) : onInterpret(text),
+      })),
+    }) as unknown as AssistantProvider;
+
+  it('resolves each window through the production parser and seeds the cache', async () => {
+    const p = providerWith(() =>
+      '{"windows":[{"meaning":"today","daysAgo":0},{"meaning":"the same day one week back","daysAgo":7}]}',
     );
+    const result = await resolveTimeframesFromQuestion('compare to same day, last week', p, NOW, TZ, signal(), {
+      question: 'hows today?',
+      periods: ['today'],
+    });
+    expect(result).toEqual({
+      phrases: ['today', 'the same day one week back'],
+      resolved: [
+        { phrase: 'today', fields: { daysAgo: 0 } },
+        { phrase: 'the same day one week back', fields: { daysAgo: 7 } },
+      ],
+      abstained: false,
+    });
+    // ONE model call: the windows interrogation. The cache was seeded, so a
+    // tool-time interpretWhen on the meaning label costs no model call.
+    expect(vi.mocked(p.complete)).toHaveBeenCalledTimes(1);
+    expect(await interpretWhen('the same day one week back', p, NOW, TZ, signal())).toEqual({ daysAgo: 7 });
+    expect(vi.mocked(p.complete)).toHaveBeenCalledTimes(1);
+    // The context rode the question.
+    const [, text] = vi.mocked(p.complete).mock.calls[0] as unknown as [string, string];
+    expect(text).toContain('hows today?');
+  });
+
+  it('skips junk windows and windowless items, keeping the good ones', async () => {
+    const p = providerWith(() =>
+      '{"windows":[{"meaning":"nothing","none":true},{"meaning":"bad"},{"meaning":"yesterday","daysAgo":1}]}',
+    );
+    const result = await resolveTimeframesFromQuestion('yesterday and whenever', p, NOW, TZ, signal());
+    expect(result.phrases).toEqual(['yesterday']);
+    expect(result.abstained).toBe(false);
+  });
+
+  it('falls back to the scan floor when the call fails', async () => {
+    const p = {
+      complete: vi.fn(async (system: string, text: string) => {
+        if (system.includes('every time period one QUESTION means')) throw new Error('offline');
+        return { text: text === 'today' ? '{"daysAgo":0}' : '{"daysAgo":1}' };
+      }),
+    } as unknown as AssistantProvider;
+    const result = await resolveTimeframesFromQuestion('compare today and yesterday', p, NOW, TZ, signal());
+    expect(result.phrases).toEqual(['today', 'yesterday']);
+    expect(result.abstained).toBe(false);
+  });
+
+  it('defaults to today when nothing names a time anywhere', async () => {
+    const p = providerWith(() => '{"windows":[]}');
+    const result = await resolveTimeframesFromQuestion('what cameras do I have', p, NOW, TZ, signal());
+    expect(result.phrases).toEqual(['today']);
+    expect(result.abstained).toBe(false);
+  });
+
+  /** Refs #446: one window per compared PLACE produces identical periods
+   *  under different labels; the range dedupe keeps one, so the planned
+   *  fan-out never doubles. */
+  it('collapses windows that resolve to the same range', async () => {
+    const p = providerWith(() =>
+      '{"windows":[{"meaning":"the front last week","week":"last"},{"meaning":"the back last week","week":"last"}]}',
+    );
+    const result = await resolveTimeframesFromQuestion('front vs back last week', p, NOW, TZ, signal());
+    expect(result.phrases).toEqual(['the front last week']);
+  });
+
+  it('abstains only when windows were emitted, none resolved, and the scan sees no time', async () => {
+    const p = providerWith(() => '{"windows":[{"meaning":"whenever","none":true}]}');
+    const result = await resolveTimeframesFromQuestion('what happened at blursday oclock', p, NOW, TZ, signal());
+    expect(result).toEqual({ phrases: [], resolved: [], abstained: true });
   });
 });

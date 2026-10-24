@@ -7,32 +7,38 @@ The sanctioned path is the only path; a bypass is a bug even when it works.
 
 ### Settings
 Owns: all profile-scoped user preferences.
-Path: `getProfileSettings` / `updateProfileSettings` (`app/src/stores/settings.ts`); every coercion or default lives in `mergeProfileSettings`.
-Never: direct storage access; non-profile-scoped preference keys; coercions outside the merge (reactive readers such as `useCurrentProfile` bypass per-getter fixes).
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Path: `getProfileSettings` / `updateProfileSettings` (`app/src/stores/settings.ts`); every coercion or default lives in `mergeProfileSettings`. Every key the Settings page edits, other than the aggregate-only allMode-prefixed keys (always the aggregate's own bucket) and `viewModeChosen` (written with `viewMode`), is listed in `app/src/stores/settings-scope.ts`: `SELECTION_SCOPED_SETTINGS` are written to and read from the current selection (`useCurrentProfile`, which is the aggregate's own bucket in a group), `SERVER_SCOPED_SETTINGS` from the owning profile (`useProfileById`).
+Never: reaching storage directly for a profile-scoped preference; non-profile-scoped preference keys; coercions outside the merge (reactive readers such as `useCurrentProfile` bypass per-getter fixes); a coercion that can rebuild a nested settings object on repeated merges of one persisted value, which loops every `useShallow` reader of the merge ("Maximum update depth exceeded") as soon as a key is added to that object; cache the repair by the persisted object's identity; a server-scoped key read off `useCurrentProfile()` settings outside the Settings page. Per-device UI state belongs in `localStorage` under `STORAGE_KEYS`.
+Gate: `app/src/stores/__tests__/settings.test.ts` (repaired identity is stable across merges); `app/src/components/events/context/__tests__/EventContextPanel.realstore.test.tsx`; `app/src/tests/agents-contracts.test.ts` (no server-scoped key off `useCurrentProfile()`); `app/src/pages/__tests__/Settings.test.tsx` (server-scoped rows sit in the server sub-card); review for the rest.
+
+### Settings search
+Owns: what the Settings page search can find.
+Path: `filterSettings` / `useSettingsSearching` (`app/src/components/settings/settings-search.ts`); each setting is one direct child of a `SettingsCard`; anything that folds ORs `useSettingsSearching()` into its open state and sets `aria-expanded`.
+Never: setting text outside a card row or section label (it survives every search) unless marked `data-settings-search-keep`; a disclosure that stays closed while searching (its unmounted rows cannot match).
+Gate: `app/src/pages/__tests__/Settings.test.tsx`; `app/src/pages/__tests__/Settings.allmode.test.tsx`; `app/src/components/settings/__tests__/settings-search.test.tsx`.
 
 ### Polling
 Owns: every recurring refresh interval.
 Path: `useBandwidthSettings` / `getBandwidthSettings` (`app/src/hooks/useBandwidthSettings.ts`).
 Never: literal interval values; users tune bandwidth globally.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: `app/src/tests/agents-contracts.test.ts` (no literal interval of two seconds or more).
 
 ### HTTP
 Owns: all network requests, including native TLS handling.
 Path: helpers in `app/src/lib/http.ts`.
 Never: raw `fetch` or `axios`.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: `app/src/tests/agents-contracts.test.ts` (no raw `fetch`/`axios`).
 
 ### Logging
 Owns: all diagnostic output.
 Path: `log` helpers with explicit `LogLevel` (`app/src/lib/logger.ts`).
 Never: `console` calls in app code; credentials or tokens in log output or URLs.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: `app/src/tests/agents-contracts.test.ts` (no `console.`); review for credentials.
 
 ### Auth tokens
 Owns: token storage, refresh, and login concurrency.
 Path: `getFreshAccessToken` / `login` on the auth store (`app/src/stores/auth.ts`), deduped through one in-flight promise; refresh tokens in platform secure storage.
-Never: refresh calls bypassing the dedup entry points; tokens in URL query strings; plaintext fallback when secure storage fails (drop and re-auth instead).
+Never: refresh calls bypassing the dedup entry points; refresh tokens in URL query strings; plaintext fallback when secure storage fails (drop and re-auth instead).
 Gate: `app/src/stores/__tests__/auth.test.ts`.
 
 ### Sessions
@@ -51,19 +57,19 @@ Gate: `app/src/lib/assistant/__tests__/agent.test.ts`; `app/src/lib/assistant/__
 Owns: React Query keys, invalidation, and caching.
 Path: keys and invalidations from `app/src/lib/query/query-keys.ts`; profile-scoped keys wrap ids with `asProfileId`.
 Never: inline key arrays; unwrapped profile ids in keys.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: `app/src/tests/agents-contracts.test.ts` (no inline query keys); review for unwrapped ids.
 
 ### Stores
 Owns: client state via Zustand.
 Path: subscriptions select every reactive field they read, with `useShallow` for multi-field selects (`app/src/stores/`); selectors return raw slices or primitives, deriving shapes in `useMemo` outside the subscription.
 Never: mutating objects returned by `getState`; whole-store subscriptions; minting objects inside a selector - `useShallow` never stabilizes them and the render loops.
-Gate: `app/src/tests/agents-contracts.test.ts`; review; subscription changes need a real-store regression test (testing playbook).
+Gate: `app/src/tests/agents-contracts.test.ts` (no whole-store subscription); review for the rest; subscription changes need a real-store regression test (testing playbook).
 
 ### Aggregation (virtual profile groups)
 Owns: surfaces fanning out over multiple profiles.
 Path: scope from `useProfileScope` only (filters disabled profiles; single mode is a one-element array); an aggregate id is a virtual profile id, tested with `isAggregateProfileId`; fan out via `useQueries` with `combine` (`useScopedMonitors` is the template); aggregate-keyed state uses `monitorCacheKey` composites, raw ZM ids collide across servers; stagger via `staggeredRefetchInterval`.
-Never: bare monitor/event ids as aggregate keys; new `ALL_PROFILES_ID` references beyond the rehydrate migration and existing legacy arms; `getCurrentSession` where an aggregate can be current; server-scoped prefs read from an aggregate bucket.
-Gate: review; mechanizing these is a tracked follow-up.
+Never: bare monitor/event ids as aggregate keys; new `ALL_PROFILES_ID` references beyond the rehydrate migration and existing legacy arms; any unparented current-profile read (`getCurrentSession`, `useFreshAccessToken()`, `useProfileScope().settings`) where an aggregate can be current; server-scoped prefs read from an aggregate bucket.
+Gate: the quality ratchet holds the `ALL_PROFILES_ID` count; review for the rest.
 
 ### Notifications
 Owns: live notification connections and attribution.
@@ -75,13 +81,19 @@ Gate: `app/src/stores/__tests__/notifications.test.ts`; review.
 Owns: the dependency direction between services and stores.
 Path: services reach stores only through gates; the module graph stays acyclic.
 Never: a service statically importing a store.
-Gate: `app/src/tests/no-circular-deps.test.ts`.
+Gate: `app/src/tests/no-circular-deps.test.ts`; `app/src/tests/agents-contracts.test.ts` (no static store import).
 
 ### Query UI states
 Owns: what users see while data loads or fails.
 Path: `ErrorBanner` (`app/src/components/ui/query-state.tsx`) with `resolveQueryError` (`app/src/lib/query/query-error.ts`); shared query-state skeletons for loading.
 Never: ad-hoc error markup or raw error strings.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: review.
+
+### Scroll cue
+Owns: the "more below" chevron on pages taller than the screen.
+Path: `MoreBelowCue` (`app/src/components/ui/more-below-cue.tsx`) on every page, lists included, mounted once by `AppLayout` on its main scroller; `layoutShowsMoreBelowCue` (`app/src/lib/navigation.ts`) skips pages with their own scroller, which mount the cue on that scroller, and pages with their own scroll or zoom controls (Montage, a page while its scroll pad is on); `showMoreBelowCue` setting turns it off.
+Never: a new page without it (the fold can land between cards on some screen height); the cue next to a page's own scroll or zoom controls.
+Gate: `app/src/lib/__tests__/navigation.test.ts`; `app/src/components/ui/__tests__/more-below-cue.test.tsx`; `app/src/tests/agents-contracts.test.ts` (self-scrolling pages mount the cue).
 
 ### Controls
 Owns: pressable control state.
@@ -93,30 +105,32 @@ Gate: `app/src/tests/control-consistency.test.ts`.
 Owns: user-facing date and time rendering.
 Path: `useDateTimeFormat` (`app/src/hooks/useDateTimeFormat.ts`) or `formatAppDate` helpers (`app/src/lib/format-date-time.ts`).
 Never: literal date-fns pattern strings in components.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: `app/src/tests/agents-contracts.test.ts`.
 
 ### Localization
 Owns: all user-facing text.
-Path: locale files under `app/src/locales/` (de, en, es, fr, zh); every locale updates together; both pickers list every locale.
-Never: hardcoded user-facing strings.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Path: locale files under `app/src/locales/` (de, en, es, fa, fr, it, ru, zh); every locale updates together; both pickers read `useLanguageOptions`, which lists the codes in `app/src/locales/resources.ts` with English first.
+Never: hardcoded user-facing strings; hand-written locale lists in a picker.
+Gate: `app/src/locales/__tests__/translation-keys.test.ts`; `app/src/components/layout/__tests__/LanguageSwitcher.test.tsx` (picker order); `app/src/tests/agents-contracts.test.ts` (this list matches `LANGUAGE_CODES`); review for hardcoded strings.
 
 ### Native
 Owns: everything touching Capacitor or platform APIs.
 Path: Capacitor plugins import dynamically behind a platform check, with a test mock; mobile downloads use Capacitor HTTP base64; native TLS trust-on-first-use accepts any certificate when no fingerprint is stored, and trust is global once any profile enables self-signed (deliberate; see the all-profiles design spec).
 Never: static plugin imports; Blob conversion for mobile downloads; fail-closed TLS without stored fingerprint (breaks self-signed onboarding).
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: `app/src/tests/agents-contracts.test.ts` (no static plugin imports); device pass.
 
 ### Constants
 Owns: semantic values shared across modules.
 Path: app-level values in `app/src/lib/zmninja-ng-constants.ts`; ZoneMinder protocol values in `app/src/lib/zm/zm-constants.ts`.
 Never: magic numbers or strings inline where a named constant exists or belongs.
-Gate: `app/src/tests/agents-contracts.test.ts`; review.
+Gate: review.
 
 ## Project rules
 
 - Run npm commands from `app/`. Run root `npm install` once so hooks exist.
+- A `feat` PR links its spec under `docs/superpowers/specs/` or says in its `## Spec` section why it needs none. Gate: the `pr-acceptance` CI job.
 - UI changes that alter behavior or navigation need an outcome-based e2e test with platform tags and `data-testid` on new interactive elements. Cosmetic changes (spacing, styling, label wording) rely on existing gates.
+- UI changes to anything the user guide shows retake its screenshots in the same PR (documentation playbook, Screenshots). Gate: `app/src/tests/docs-screenshots.test.ts`; review for freshness.
 - Only one `npm run test:e2e` per working tree.
 - Device e2e (iOS, Android, Tauri) is manual-only; agents never auto-run it.
 - Labels must fit 320px; prefer concise translations.
@@ -125,6 +139,7 @@ Gate: `app/src/tests/agents-contracts.test.ts`; review.
 - GitHub comments end with `Posted by Claude, assisting @<login>.`, where `<login>` comes from `gh api user --jq .login`. Never hardcode a username. Commits carry no such line.
 - Test builds use a matching GitHub workflow; add one only when none fits.
 - Developer docs teach React where they first rely on it.
+- Prose people read (docs, commit bodies, PR and issue bodies, GitHub comments) is written with the slop-mop skill; prose reviews run its detect mode on Opus or newer.
 
 ## Verification
 
@@ -133,13 +148,14 @@ npm run gates            # vitest run, build (includes tsc -b), three lints
 npm run test:e2e -- <feature>.feature
 ```
 
-Per commit, run what the change touches (docs-only edits: the doc gates in
-`src/tests/`; code: its unit tests). `npm run gates` runs the full set
-before push or PR; `npm run build` already type-checks, so no separate
-`tsc -b` pass. The three lint configs (`lint:a11y`, `lint:correctness`,
-`lint:ratchet`) are the blocking ones; `npm run lint` stays advisory.
-The ratchet baseline lives at `app/.lint-baseline.json`; lower it with
-`npm run lint:ratchet -- --update`. State completed checks in handoff.
+Per commit, run what the change touches; `npm run gates` before push or PR. Blocking lints: `lint:a11y`, `lint:correctness`,
+`lint:ratchet`. Baselines `app/.lint-baseline.json`
+and `app/.quality-baseline.json` lower with `npm run lint:ratchet -- --update`
+and `node scripts/quality-ratchet.mjs --update`. CI also runs
+`scripts/proven-red.mjs` (P2), `npm run test:mutation`, `npm run test:scripts`,
+the `docs` build (`sphinx-build -W -b html docs <out>`; run it before pushing
+doc changes), and `pr-acceptance` (PR body needs `## Acceptance` content, and `## Spec` on a
+`feat`). State completed checks in handoff.
 
 ## Playbooks
 
@@ -147,6 +163,7 @@ Read each listed playbook before work in that area.
 
 | Work | Read first |
 |---|---|
+| Naming, briefs, docs, proposing work | `agents/project/glossary.md`, `agents/project/out-of-scope.md` |
 | Tests, UI, navigation, or platform checks | `agents/project/testing.md` |
 | Developer or user documentation | `agents/project/documentation.md` |
 | Capacitor, TLS, Electron, downloads, or native paths | `agents/project/native.md` |

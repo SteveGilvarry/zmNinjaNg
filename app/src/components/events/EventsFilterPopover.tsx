@@ -5,18 +5,21 @@
  * Provides filtering UI for events by monitors, favorites, tags, and date range.
  */
 
-import { Archive, Star, Tag, X, Loader2, ScanSearch } from 'lucide-react';
+import { Archive, Star, Tag, X, Loader2, ScanSearch, Link2 } from 'lucide-react';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MonitorData, Tag as TagType } from '../../api/types';
 import { ALL_TAGS_FILTER_ID } from '../../hooks/useEventFilters';
+import type { LinkedEventFilter } from '../../stores/settings';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { Label } from '../ui/label';
+import { DateTimeField } from './DateTimeField';
 import { PopoverContent } from '../ui/popover';
 import { Switch } from '../ui/switch';
 import { QuickDateRangeButtons } from '../ui/quick-date-range-buttons';
 import { MonitorFilterPopoverContent } from '../filters/MonitorFilterPopover';
 import { TagChip } from './TagChip';
+import { EventFilterPresetActions } from './EventFilterPresetActions';
 import { cn } from '../../lib/utils';
 
 interface EventsFilterPopoverProps {
@@ -35,8 +38,12 @@ interface EventsFilterPopoverProps {
   onStartDateChange: (value: string) => void;
   endDateInput: string;
   onEndDateChange: (value: string) => void;
-  onQuickRangeSelect: (range: { start: Date; end: Date }) => void;
-  onApplyFilters: () => void;
+  /** `hours` is the chip's range, 0 for "Today". */
+  onQuickRangeSelect: (range: { start: Date; end: Date; hours: number }) => void;
+  /** The dates are passed explicitly: applying reads them out of the fields,
+   *  and the page's own applyFilters still closes over its pre-commit state
+   *  (refs #193). */
+  onApplyFilters: (overrides?: { startDateTime?: string; endDateTime?: string }) => void;
   onClearFilters: () => void;
   // Tags filter props
   tagsSupported?: boolean;
@@ -47,7 +54,25 @@ interface EventsFilterPopoverProps {
   // Object detection filter
   onlyDetectedObjects?: boolean;
   onOnlyDetectedObjectsChange?: (value: boolean) => void;
+  /** Linked recordings: every event, only the linked ones, or none of them
+   *  (refs #493). */
+  linkedFilter: LinkedEventFilter;
+  onLinkedFilterChange: (value: LinkedEventFilter) => void;
+  /** Preset save/load/delete, shown beside the panel heading (refs #544). */
+  presets?: {
+    names: string[];
+    activeName: string;
+    onSave: (name: string) => void;
+    onLoad: (name: string) => void;
+    onDelete: () => void;
+  };
 }
+
+const LINKED_FILTER_OPTIONS: Array<{ value: LinkedEventFilter; labelKey: string }> = [
+  { value: 'all', labelKey: 'events.linked_all' },
+  { value: 'only', labelKey: 'events.linked_only' },
+  { value: 'hide', labelKey: 'events.linked_hide' },
+];
 
 export function EventsFilterPopover({
   monitors,
@@ -72,8 +97,64 @@ export function EventsFilterPopover({
   isLoadingTags = false,
   onlyDetectedObjects = false,
   onOnlyDetectedObjectsChange,
+  linkedFilter,
+  onLinkedFilterChange,
+  presets,
 }: EventsFilterPopoverProps) {
   const { t } = useTranslation();
+
+  // The two date fields keep what is typed to themselves until Apply or Enter.
+  // Reporting sooner - on every keystroke, or on every blur - made the page
+  // start a new events query, which arrives pending with no rows, so
+  // Events.tsx swapped in its loading skeleton and unmounted this panel: a
+  // character was lost mid-edit, and moving from one date field to the other
+  // reloaded the page underneath the user (refs #495).
+  //
+  // They are uncontrolled, keyed by the page's value, so typing never rewrites
+  // the DOM value, and a date the page sets - a quick range, Clear, a deep
+  // link - still replaces the field.
+  const startRef = useRef<HTMLInputElement>(null);
+  const endRef = useRef<HTMLInputElement>(null);
+
+  // Compared as instants, not strings: a field can report the same moment in a
+  // different shape than the page holds (a browser with step="1" reports
+  // seconds, a deep link may not), and reporting that as a change would run a
+  // query for a date nobody touched.
+  const dateChanged = (next: string, current: string): boolean => {
+    if (next === current) return false;
+    const nextMs = new Date(next).getTime();
+    const currentMs = new Date(current).getTime();
+    if (Number.isFinite(nextMs) && Number.isFinite(currentMs)) return nextMs !== currentMs;
+    return true;
+  };
+
+  const applyDates = () => {
+    const start = startRef.current?.value ?? startDateInput;
+    const end = endRef.current?.value ?? endDateInput;
+    if (dateChanged(start, startDateInput)) onStartDateChange(start);
+    if (dateChanged(end, endDateInput)) onEndDateChange(end);
+    onApplyFilters({ startDateTime: start || undefined, endDateTime: end || undefined });
+  };
+
+  // The fields are uncontrolled and keyed by the page's value, so a typed date
+  // the page never saw survives Clear unless it is emptied here.
+  const clearAll = () => {
+    if (startRef.current) startRef.current.value = '';
+    if (endRef.current) endRef.current.value = '';
+    onClearFilters();
+  };
+
+  // A preset saves what the panel shows, so a date typed but not yet applied
+  // reaches the page before the save reads the stored filter.
+  const headerActions = presets && (
+    <EventFilterPresetActions
+      {...presets}
+      onSave={(name) => {
+        applyDates();
+        presets.onSave(name);
+      }}
+    />
+  );
 
   const isAllTagsSelected = selectedTagIds.includes(ALL_TAGS_FILTER_ID);
 
@@ -109,11 +190,11 @@ export function EventsFilterPopover({
     >
       {/* Action buttons at top for mobile accessibility */}
       <div className="flex gap-2 mb-2 pb-2 border-b sticky top-0 bg-popover z-10">
-        <Button onClick={onApplyFilters} size="sm" className="flex-1" data-testid="events-apply-filters">
+        <Button onClick={applyDates} size="sm" className="flex-1" data-testid="events-apply-filters">
           {t('common.filter')}
         </Button>
         <Button
-          onClick={onClearFilters}
+          onClick={clearAll}
           size="sm"
           variant="outline"
           className="flex-1"
@@ -125,7 +206,7 @@ export function EventsFilterPopover({
 
       {serverGroups ? (
         <div className="space-y-3" data-testid="events-monitor-filter-by-server">
-          {serverGroups.map((group) => {
+          {serverGroups.map((group, index) => {
             // All-mode selections are composite `${profileId}:${monitorId}`
             // tokens, not bare monitor ids: a bare id is only unique within
             // one server, so two groups sharing a numeric id would otherwise
@@ -154,6 +235,7 @@ export function EventsFilterPopover({
                   selectedMonitorIds={groupSelectedBareIds}
                   onSelectionChange={handleGroupChange}
                   idPrefix={`events-${group.profileId}`}
+                  headerActions={index === 0 ? headerActions : undefined}
                 />
               </div>
             );
@@ -165,6 +247,7 @@ export function EventsFilterPopover({
           selectedMonitorIds={selectedMonitorIds}
           onSelectionChange={onMonitorSelectionChange}
           idPrefix="events"
+          headerActions={headerActions}
         />
       )}
       <div className="grid gap-2 mt-3">
@@ -214,6 +297,31 @@ export function EventsFilterPopover({
             onCheckedChange={onOnlyDetectedObjectsChange}
             data-testid="events-detected-objects-toggle"
           />
+        </div>
+
+        {/* Linked recordings: a monitor linked to another records whenever that
+            one alarms, so these crowd a list someone is reading. Three states
+            rather than a switch: people ask for both directions (refs #493). */}
+        <div className="flex items-center justify-between gap-2 p-3 rounded-md border bg-card">
+          <div className="flex items-center gap-2 min-w-0">
+            <Link2 className="h-4 w-4 text-muted-foreground shrink-0" />
+            <Label className="truncate">{t('events.linked_events')}</Label>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {LINKED_FILTER_OPTIONS.map(({ value, labelKey }) => (
+              <Button
+                key={value}
+                variant={linkedFilter === value ? 'default' : 'outline'}
+                size="sm"
+                className="h-7 px-2 text-xs"
+                aria-pressed={linkedFilter === value}
+                onClick={() => { if (linkedFilter !== value) onLinkedFilterChange(value); }}
+                data-testid={`events-linked-${value}`}
+              >
+                {t(labelKey)}
+              </Button>
+            ))}
+          </div>
         </div>
 
         {/* Tags filter - only show if tags are supported */}
@@ -318,32 +426,24 @@ export function EventsFilterPopover({
       </div>
       <div className="grid gap-2 mt-3">
         <div className="grid gap-2">
-          <div className="grid gap-2">
-            <Label htmlFor="start-date" className="text-xs">
-              {t('events.date_range')} ({t('events.start')})
-            </Label>
-            <Input
-              id="start-date"
-              type="datetime-local"
-              value={startDateInput}
-              onChange={(e) => onStartDateChange(e.target.value)}
-              step="1"
-              data-testid="events-start-date"
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="end-date" className="text-xs">
-              {t('events.date_range')} ({t('events.end')})
-            </Label>
-            <Input
-              id="end-date"
-              type="datetime-local"
-              value={endDateInput}
-              onChange={(e) => onEndDateChange(e.target.value)}
-              step="1"
-              data-testid="events-end-date"
-            />
-          </div>
+          <DateTimeField
+            key={`start-${startDateInput}`}
+            id="start-date"
+            label={`${t('events.date_range')} (${t('events.start')})`}
+            defaultValue={startDateInput}
+            inputRef={startRef}
+            onKeyDown={(e) => { if (e.key === 'Enter') applyDates(); }}
+            testId="events-start-date"
+          />
+          <DateTimeField
+            key={`end-${endDateInput}`}
+            id="end-date"
+            label={`${t('events.date_range')} (${t('events.end')})`}
+            defaultValue={endDateInput}
+            inputRef={endRef}
+            onKeyDown={(e) => { if (e.key === 'Enter') applyDates(); }}
+            testId="events-end-date"
+          />
           <div className="grid gap-2">
             <Label className="text-xs text-muted-foreground">{t('events.quick_ranges')}</Label>
             <QuickDateRangeButtons onRangeSelect={onQuickRangeSelect} />

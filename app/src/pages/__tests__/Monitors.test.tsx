@@ -1,6 +1,20 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Monitors from '../Monitors';
+import { ALL_PROFILES_ID } from '../../api/types';
+import { seedProfiles, resetProfileFixture, makeProfile } from '../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../tests/fake-store-gates';
+import { useSettingsStore } from '../../stores/settings';
+
+vi.mock('../../api/store-gates', () => import('../../tests/fake-store-gates'));
+vi.mock('../../lib/security/secureStorage', () => import('../../tests/fake-secure-storage'));
+
+// usePermissions probes this on mount; the account-permissions boundary
+// itself isn't this suite's subject, so it's stubbed to a harmless verdict.
+vi.mock('../../api/users', () => ({
+  fetchAccountPermissions: vi.fn().mockResolvedValue({ system: 'Edit' }),
+}));
 
 // Its own tests cover the button's two gates; stubbing keeps useAssistantEnabled's
 // settings-store reads out of this file's mock surface, as with the analysis
@@ -11,19 +25,9 @@ vi.mock('../../components/assistant/NinjiiToolbarButton', () => ({
 
 
 const useScopedMonitorsMock = vi.fn();
-const useCurrentProfileMock = vi.fn();
-const useProfileScopeMock = vi.fn();
 
 vi.mock('../../hooks/useScopedMonitors', () => ({
   useScopedMonitors: () => useScopedMonitorsMock(),
-}));
-
-vi.mock('../../hooks/useCurrentProfile', () => ({
-  useCurrentProfile: () => useCurrentProfileMock(),
-}));
-
-vi.mock('../../hooks/useProfileScope', () => ({
-  useProfileScope: () => useProfileScopeMock(),
 }));
 
 vi.mock('../../hooks/useGroupFilter', () => ({
@@ -32,8 +36,13 @@ vi.mock('../../hooks/useGroupFilter', () => ({
 
 const useScopedMonitorNewEventsMock = vi.fn();
 
+// Records the monitor ids the page asks new-event counts for. That fan-out is
+// one request per monitor, so whether it follows the page is the difference
+// between 12 requests and 74 (refs #507).
+const useMonitorNewEventsMock = vi.fn((_ids: string[]) => ({ counts: {}, newest: {} }));
+
 vi.mock('../../hooks/useMonitorNewEvents', () => ({
-  useMonitorNewEvents: () => ({ counts: {}, newest: {} }),
+  useMonitorNewEvents: (ids: string[]) => useMonitorNewEventsMock(ids),
   useScopedMonitorNewEvents: () => useScopedMonitorNewEventsMock(),
   scopedMonitorEventKey: (profileId: string, monitorId: string) => `${profileId}:${monitorId}`,
 }));
@@ -66,28 +75,6 @@ vi.mock('../../components/monitors/MonitorCard', () => ({
   ),
 }));
 
-vi.mock('../../stores/profile', () => ({
-  // `profiles` is read by usePermissions for the account name (refs #344).
-  useProfileStore: (
-    selector: (state: { currentProfileId: string; profiles: { id: string; username?: string }[] }) => unknown,
-  ) => selector({ currentProfileId: 'profile-1', profiles: [{ id: 'profile-1', username: 'admin' }] }),
-}));
-
-// The permission probe is a React Query call; this suite renders without a
-// QueryClientProvider and is not about permissions (refs #344).
-vi.mock('../../hooks/usePermissions', () => ({
-  usePermissions: () => ({ permissions: { system: 'Edit' }, isLoading: false }),
-}));
-
-vi.mock('../../stores/settings', () => ({
-  useSettingsStore: (selector: (state: { updateProfileSettings: (...args: unknown[]) => void }) => unknown) =>
-    selector({ updateProfileSettings: vi.fn() }),
-}));
-
-vi.mock('../../stores/auth', () => ({
-  useAuthSlice: () => ({ version: '1.38.0' }),
-}));
-
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, params?: Record<string, unknown>) => {
@@ -111,39 +98,46 @@ vi.mock('../../components/monitors/AnalysisFramesToggle', () => ({
 }));
 
 const SETTINGS = {
-  monitorsViewMode: 'list' as const,
+  monitorsViewMode: 'list' as 'list' | 'grid',
   monitorsFeedFit: 'contain' as const,
   monitorGridCols: 2,
   monitorsGroupByServer: false,
 };
 
-function singleProfile() {
-  useCurrentProfileMock.mockReturnValue({
-    currentProfile: { id: 'profile-1', name: 'Home' },
-    settings: SETTINGS,
-    isAllMode: false,
+function renderPage() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <Monitors />
+    </QueryClientProvider>
+  );
+}
+
+function singleProfile(settingsOverrides: Partial<typeof SETTINGS & { monitorsPerPage: number; skipOfflineMonitors: boolean }> = {}) {
+  seedProfiles([makeProfile('profile-1', { name: 'Home' })], {
+    current: 'profile-1',
+    settings: { 'profile-1': { ...SETTINGS, ...settingsOverrides } },
   });
-  useProfileScopeMock.mockReturnValue({ profiles: [{ id: 'profile-1' }] });
 }
 
 function allMode(profileCount: number) {
-  useCurrentProfileMock.mockReturnValue({
-    currentProfile: null,
-    settings: SETTINGS,
-    isAllMode: true,
-  });
-  useProfileScopeMock.mockReturnValue({
-    profiles: Array.from({ length: profileCount }, (_, i) => ({ id: `profile-${i + 1}` })),
+  const profiles = Array.from({ length: profileCount }, (_, i) => makeProfile(`profile-${i + 1}`));
+  seedProfiles(profiles, {
+    current: ALL_PROFILES_ID,
+    settings: { [ALL_PROFILES_ID]: SETTINGS },
   });
 }
 
 describe('Monitors Page', () => {
   beforeEach(() => {
     useScopedMonitorsMock.mockReset();
-    useCurrentProfileMock.mockReset();
-    useProfileScopeMock.mockReset();
     useScopedMonitorNewEventsMock.mockReset();
     useScopedMonitorNewEventsMock.mockReturnValue({ counts: {}, newest: {} });
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
   });
 
   it('shows empty state when no monitors are available', () => {
@@ -155,7 +149,7 @@ describe('Monitors Page', () => {
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('monitors-empty-state')).toBeInTheDocument();
     expect(screen.getByTestId('monitors-empty-state')).toHaveTextContent('monitors.no_cameras');
@@ -165,15 +159,15 @@ describe('Monitors Page', () => {
     singleProfile();
     useScopedMonitorsMock.mockReturnValue({
       monitors: [
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '2', Name: 'Back Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '2', Name: 'Back Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
       ],
       errors: [],
       isLoading: false,
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('monitor-grid')).toBeInTheDocument();
     expect(screen.getByTestId('monitor-card-1')).toHaveTextContent('Front Door');
@@ -184,15 +178,15 @@ describe('Monitors Page', () => {
     allMode(2);
     useScopedMonitorsMock.mockReturnValue({
       monitors: [
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
-        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '2', Name: 'Lobby Cam', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
+        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '2', Name: 'Lobby Cam', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
       ],
       errors: [],
       isLoading: false,
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('monitor-card-1')).toHaveTextContent('Front Door');
     expect(screen.getByTestId('monitor-card-2')).toHaveTextContent('Lobby Cam');
@@ -200,12 +194,36 @@ describe('Monitors Page', () => {
     expect(chips.map((c) => c.textContent)).toEqual(['Home', 'Office']);
   });
 
+  it('sections the grid by server, and collapsing one hides only its cards', () => {
+    allMode(2);
+    useSettingsStore.getState().updateProfileSettings(ALL_PROFILES_ID, { monitorsGroupByServer: true });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
+        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '2', Name: 'Lobby Cam', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
+      ],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    renderPage();
+    expect(screen.getByTestId('monitors-group-toggle-profile-1')).toHaveTextContent('Home');
+    expect(screen.getByTestId('monitor-card-1')).toHaveTextContent('Front Door');
+
+    fireEvent.click(screen.getByTestId('monitors-group-toggle-profile-1'));
+
+    expect(screen.queryByTestId('monitor-card-1')).toBeNull();
+    expect(screen.getByTestId('monitor-card-2')).toHaveTextContent('Lobby Cam');
+    expect(screen.getByTestId('monitors-group-toggle-profile-1')).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('All mode renders a distinct new-event count per owning profile for a colliding monitor id', () => {
     allMode(2);
     useScopedMonitorsMock.mockReturnValue({
       monitors: [
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
-        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '1', Name: 'Front Door (Office)', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
+        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '1', Name: 'Front Door (Office)', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
       ],
       errors: [],
       isLoading: false,
@@ -216,7 +234,7 @@ describe('Monitors Page', () => {
       newest: { 'profile-1:1': 'a', 'profile-2:1': 'b' },
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('monitor-new-events-badge-profile-1-1')).toHaveTextContent('2');
     expect(screen.getByTestId('monitor-new-events-badge-profile-2-1')).toHaveTextContent('7');
@@ -228,7 +246,7 @@ describe('Monitors Page', () => {
       monitors: [
         // profile-2 has no entry here: its error produced zero monitors, so
         // its strip should show (unlike the suppressed-strip case below).
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
       ],
       errors: [
         { profileId: 'profile-2', profileName: 'Office', error: new Error('network down') },
@@ -237,7 +255,7 @@ describe('Monitors Page', () => {
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('profile-error-strip-profile-2')).toBeInTheDocument();
     expect(screen.getByTestId('monitor-card-1')).toHaveTextContent('Front Door');
@@ -251,8 +269,8 @@ describe('Monitors Page', () => {
         // profile-2 has an error below AND a monitor here: a background
         // refetch failure (e.g. offline) while cached data still renders,
         // same as the old single-mode "error and !data" wall it replaces.
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
-        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '2', Name: 'Lobby Cam', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
+        { profileId: 'profile-2', profileName: 'Office', item: { Monitor: { Id: '2', Name: 'Lobby Cam', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
       ],
       errors: [
         { profileId: 'profile-2', profileName: 'Office', error: new Error('offline') },
@@ -261,7 +279,7 @@ describe('Monitors Page', () => {
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('monitor-card-2')).toHaveTextContent('Lobby Cam');
     expect(screen.queryByTestId('profile-error-strip-profile-2')).not.toBeInTheDocument();
@@ -280,7 +298,7 @@ describe('Monitors Page', () => {
       refetchProfile,
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('monitors-all-failed-state')).toBeInTheDocument();
     expect(screen.getByTestId('monitors-all-failed-state')).toHaveTextContent('monitors.all_failed_title');
@@ -299,7 +317,7 @@ describe('Monitors Page', () => {
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     const strip = screen.getByTestId('profile-error-strip-profile-1');
     expect(strip).not.toHaveTextContent('Home:');
@@ -309,7 +327,7 @@ describe('Monitors Page', () => {
     allMode(2);
     useScopedMonitorsMock.mockReturnValue({
       monitors: [
-        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected' } } },
+        { profileId: 'profile-1', profileName: 'Home', item: { Monitor: { Id: '1', Name: 'Front Door', Deleted: false }, Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' } } },
       ],
       errors: [
         { profileId: 'profile-2', profileName: 'Office', error: new Error('network down') },
@@ -318,8 +336,173 @@ describe('Monitors Page', () => {
       refetchProfile: vi.fn(),
     });
 
-    render(<Monitors />);
+    renderPage();
 
     expect(screen.getByTestId('profile-error-strip-profile-2')).toHaveTextContent('Office:');
+  });
+  // Paging (refs #507): both view modes, since the list and the grid render
+  // through one renderMonitorSection and a regression in either would be
+  // invisible from the other.
+  describe('paging', () => {
+    const manyMonitors = (count: number) => {
+      useScopedMonitorsMock.mockReturnValue({
+        monitors: Array.from({ length: count }, (_, i) => ({
+          profileId: 'profile-1',
+          profileName: 'Home',
+          item: {
+            Monitor: { Id: String(i + 1), Name: `Cam ${i + 1}`, Deleted: false },
+            Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' },
+          },
+        })),
+        errors: [],
+        isLoading: false,
+        refetchProfile: vi.fn(),
+      });
+    };
+
+    const mountedCardIds = () =>
+      screen.getAllByTestId(/^monitor-card-/).map((el) => el.getAttribute('data-testid'));
+
+    it('mounts one page of cards in the list view', () => {
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      renderPage();
+
+      expect(mountedCardIds()).toHaveLength(12);
+      // This file's i18n stub returns the bare key, so the numbers are asserted
+      // through the controls instead: page 1 of several cannot step back.
+      expect(screen.getByTestId('monitors-page-previous')).toBeDisabled();
+      expect(screen.getByTestId('monitors-page-next')).toBeEnabled();
+    });
+
+    it('mounts one page of cards in the grid view', () => {
+      singleProfile({ monitorsViewMode: 'grid', monitorsPerPage: 6 });
+      manyMonitors(74);
+
+      renderPage();
+
+      expect(mountedCardIds()).toHaveLength(6);
+    });
+
+    it('mounts a disjoint page when you step forward', () => {
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      renderPage();
+      const first = mountedCardIds();
+      fireEvent.click(screen.getByTestId('monitors-page-next'));
+      const second = mountedCardIds();
+
+      expect(second).toHaveLength(12);
+      expect(second.some((id) => first.includes(id))).toBe(false);
+    });
+
+    it('keeps the header count describing the whole scope, not the page', () => {
+      // The count answers "how many cameras do I have", which paging does not
+      // change. Only what is rendered is sliced.
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      renderPage();
+
+      expect(screen.getByText('count-74')).toBeVisible();
+    });
+
+    it('asks for new-event counts only for the page, not the whole scope', () => {
+      // One request per monitor, competing for the same six connections per host
+      // the feeds need: 74 of them at mount is what the device log showed.
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      renderPage();
+
+      expect(useMonitorNewEventsMock).toHaveBeenLastCalledWith(
+        Array.from({ length: 12 }, (_, i) => String(i + 1))
+      );
+    });
+
+    it('mounts every card and renders no control while paging is off', () => {
+      singleProfile({ monitorsPerPage: 0 });
+      manyMonitors(74);
+
+      renderPage();
+
+      expect(mountedCardIds()).toHaveLength(74);
+      expect(screen.queryByTestId('monitors-page-controls')).toBeNull();
+    });
+  });
+});
+
+describe('Monitors Page skip-offline filter (refs #527)', () => {
+  const scoped = (item: unknown) => ({ profileId: 'profile-1', profileName: 'Home', item });
+  const live = (id: string, name: string) => ({
+    Monitor: { Id: id, Name: name, Deleted: false, Function: 'Monitor', Capturing: 'Always' },
+    Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' },
+  });
+  const notCapturing = (id: string, name: string) => ({
+    Monitor: { Id: id, Name: name, Deleted: false, Function: 'None', Capturing: 'None' },
+    Monitor_Status: { Status: null, CaptureFPS: null },
+  });
+  /** Meant to capture, camera down right now: shown, with its red dot. */
+  const stalled = (id: string, name: string) => ({
+    Monitor: { Id: id, Name: name, Deleted: false, Function: 'Monitor', Capturing: 'Always' },
+    Monitor_Status: { Status: 'Running', CaptureFPS: '0.00' },
+  });
+
+  beforeEach(() => {
+    useScopedMonitorsMock.mockReset();
+    useScopedMonitorNewEventsMock.mockReset();
+    useScopedMonitorNewEventsMock.mockReturnValue({ counts: {}, newest: {} });
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
+  });
+
+  it('drops a monitor whose capture is switched off when the setting is on', () => {
+    singleProfile({ skipOfflineMonitors: true });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [scoped(live('1', 'Front Door')), scoped(notCapturing('2', 'Dead Cam'))],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    renderPage();
+
+    expect(screen.getByTestId('monitor-card-1')).toHaveTextContent('Front Door');
+    expect(screen.queryByTestId('monitor-card-2')).toBeNull();
+  });
+
+  it('keeps every monitor when the setting is off', () => {
+    singleProfile({ skipOfflineMonitors: false });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [scoped(live('1', 'Front Door')), scoped(notCapturing('2', 'Dead Cam'))],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    renderPage();
+
+    expect(screen.getByTestId('monitor-card-2')).toHaveTextContent('Dead Cam');
+  });
+
+  // Status flaps: a reconnecting camera reports 0 fps for a poll or two, and
+  // hiding on that would drop the card and restart its stream (refs #527).
+  it('keeps a camera that is meant to capture but is reporting no frames', () => {
+    singleProfile({ skipOfflineMonitors: true });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [scoped(live('1', 'Front Door')), scoped(stalled('2', 'Blinking Cam'))],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    renderPage();
+
+    expect(screen.getByTestId('monitor-card-2')).toHaveTextContent('Blinking Cam');
   });
 });

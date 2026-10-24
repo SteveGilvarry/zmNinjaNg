@@ -92,6 +92,16 @@ export const queryKeys = {
   /** A single event by id. */
   event: (profileId: MaybeProfileId, eventId: string | undefined) =>
     ['event', profileId, eventId] as const,
+  /** Events within a window either side of one anchor event. */
+  eventsAround: (
+    profileId: MaybeProfileId,
+    anchorId: string,
+    windowMinutes: number,
+    scope: string,
+    /** The Filtered scope's inputs (Events page query and favorites), so a
+     *  change to either refetches (refs #534). */
+    filtered?: unknown,
+  ) => ['events', profileId, 'around', anchorId, windowMinutes, scope, filtered] as const,
   /** Recent events for a single monitor (monitor detail list). */
   monitorRecentEvents: (
     profileId: MaybeProfileId,
@@ -145,10 +155,11 @@ export const queryKeys = {
   servers: (profileId: MaybeProfileId) => ['servers', profileId] as const,
   daemonCheck: (profileId: MaybeProfileId) => ['daemon-check', profileId] as const,
   serverLoad: (profileId: MaybeProfileId) => ['server-load', profileId] as const,
-  diskUsage: (profileId: MaybeProfileId) => ['disk-usage', profileId] as const,
+  serverStats: (profileId: MaybeProfileId, serverId?: string) => ['server-stats', profileId, serverId] as const,
   states: (profileId: MaybeProfileId) => ['states', profileId] as const,
   timezone: (profileId: MaybeProfileId) => ['timezone', profileId] as const,
   storages: (profileId: MaybeProfileId) => ['storages', profileId] as const,
+  storageEventCounts: (profileId: MaybeProfileId) => ['storage-event-counts', profileId] as const,
   /** What the profile's ZoneMinder account is allowed to do (refs #344). */
   accountPermissions: (profileId: MaybeProfileId) => ['account-permissions', profileId] as const,
 

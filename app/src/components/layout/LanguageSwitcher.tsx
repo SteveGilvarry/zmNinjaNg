@@ -13,17 +13,12 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { cn } from '../../lib/utils';
+import { useLanguageOptions } from '../../hooks/useLanguageOptions';
 
 export function LanguageSwitcher({ collapsed = false }: { collapsed?: boolean }) {
   const { i18n, t } = useTranslation();
 
-  const languages = [
-    { code: 'en', label: t('languages.en') },
-    { code: 'es', label: t('languages.es') },
-    { code: 'fr', label: t('languages.fr') },
-    { code: 'de', label: t('languages.de') },
-    { code: 'zh', label: t('languages.zh') },
-  ];
+  const languages = useLanguageOptions();
 
   return (
     <DropdownMenu>

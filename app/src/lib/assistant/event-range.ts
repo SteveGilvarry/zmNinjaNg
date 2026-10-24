@@ -46,6 +46,21 @@ export interface WindowFields {
   lastUnit?: string;
   daysAgo?: number;
   weekday?: string;
+  /** A span between two weekdays ("between mon and tue"), most recent such
+   *  span ending on or before today. Code resolves both dates, because the
+   *  model anchored the wrong calendar day when forced to compute them
+   *  (refs #434). */
+  fromWeekday?: string;
+  toWeekday?: string;
+  /** A calendar week, Monday-anchored, resolved in code (refs #438): "this"
+   *  is Monday 00:00 through now, "last" the previous Monday through
+   *  Sunday. Distinct from a rolling lastUnit:"week", which ends now. */
+  week?: string;
+  /** A calendar month, resolved in code (refs #449): "this" is the 1st
+   *  through now, "last" the whole previous month. Exists because a
+   *  schema-less backend (Gemini Nano) expressed "this month" as a rolling
+   *  30 days - the vocabulary simply had no calendar-month word. */
+  month?: string;
   /** Most recent past day with this day-of-month number (1-31): "the 21st".
    *  Code finds the date, exactly as `weekday` finds the most recent weekday,
    *  because a small model resolves a bare ordinal to the wrong ISO date. */
@@ -136,17 +151,68 @@ export function resolveWindow(
   now: Date,
   timezone: string,
 ): ResolvedEventRange | { error: string } | undefined {
-  const { lastCount, lastUnit, daysAgo, weekday, dayOfMonth, weekend, date, fromDate, toDate, fromTime, toTime } = fields;
+  const { lastCount, lastUnit, daysAgo, weekday, fromWeekday, toWeekday, week, month, dayOfMonth, weekend, date, fromDate, toDate, fromTime, toTime } = fields;
   const dayPickers = [daysAgo !== undefined, weekday !== undefined, dayOfMonth !== undefined, date !== undefined].filter(Boolean).length;
   const rolling = lastCount !== undefined || lastUnit !== undefined;
   const ranged = fromDate !== undefined || toDate !== undefined;
   const weekendShape = weekend !== undefined;
+  const weekdayRange = fromWeekday !== undefined || toWeekday !== undefined;
+  const weekShape = week !== undefined;
+  const monthShape = month !== undefined;
 
-  if ([rolling, dayPickers > 0, ranged, weekendShape].filter(Boolean).length > 1) {
-    return { error: 'Send ONE window shape: a rolling window (lastCount+lastUnit), a day (daysAgo, weekday, dayOfMonth, or date), a weekend, or a span (fromDate/toDate).' };
+  if ([rolling, dayPickers > 0, ranged, weekendShape, weekdayRange, weekShape, monthShape].filter(Boolean).length > 1) {
+    return { error: 'Send ONE window shape: a rolling window (lastCount+lastUnit), a day (daysAgo, weekday, dayOfMonth, or date), a weekday span (fromWeekday+toWeekday), a calendar week, a calendar month, a weekend, or a span (fromDate/toDate).' };
+  }
+
+  if (monthShape) {
+    if (month !== 'this' && month !== 'last') {
+      return { error: `month must be "this" or "last". Received "${String(month)}".` };
+    }
+    const zonedNow = toZonedTime(now, timezone);
+    const first = new Date(zonedNow.getFullYear(), zonedNow.getMonth() - (month === 'last' ? 1 : 0), 1);
+    const nextFirst = new Date(first.getFullYear(), first.getMonth() + 1, 1);
+    const start = fromZonedTime(first, timezone);
+    const endRaw = fromZonedTime(nextFirst, timezone);
+    const end = endRaw.getTime() > now.getTime() ? now : endRaw;
+    return { startDateTime: formatForZm(start, timezone), endDateTime: formatForZm(end, timezone) };
+  }
+
+  if (weekShape) {
+    if (week !== 'this' && week !== 'last') {
+      return { error: `week must be "this" or "last". Received "${String(week)}".` };
+    }
+    const zonedToday = startOfDay(toZonedTime(now, timezone));
+    const daysSinceMonday = (toZonedTime(now, timezone).getDay() + 6) % 7;
+    const monday = subDays(zonedToday, daysSinceMonday + (week === 'last' ? 7 : 0));
+    const start = fromZonedTime(monday, timezone);
+    const endRaw = fromZonedTime(subDays(monday, -7), timezone);
+    const end = endRaw.getTime() > now.getTime() ? now : endRaw;
+    return { startDateTime: formatForZm(start, timezone), endDateTime: formatForZm(end, timezone) };
   }
   if (dayPickers > 1) {
     return { error: 'Send only one of daysAgo, weekday, dayOfMonth, or date.' };
+  }
+
+  if (weekdayRange) {
+    if (fromTime !== undefined || toTime !== undefined) {
+      return { error: 'fromTime/toTime narrow a single day; use daysAgo, weekday, or date alongside them.' };
+    }
+    const fromIdx = WEEKDAYS.indexOf(String(fromWeekday).toLowerCase() as (typeof WEEKDAYS)[number]);
+    const toIdx = WEEKDAYS.indexOf(String(toWeekday).toLowerCase() as (typeof WEEKDAYS)[number]);
+    if (fromIdx === -1 || toIdx === -1) {
+      return { error: `fromWeekday and toWeekday must BOTH be one of: ${WEEKDAYS.join(', ')}. Received "${String(fromWeekday)}" and "${String(toWeekday)}".` };
+    }
+    // Most recent end day (today included), then back to the start weekday at
+    // or before it; a same-day pair spans that one day.
+    const zonedNow = toZonedTime(now, timezone);
+    const endDay = startOfDay(subDays(zonedNow, (zonedNow.getDay() - toIdx + 7) % 7));
+    const startDay = subDays(endDay, (toIdx - fromIdx + 7) % 7);
+    const start = fromZonedTime(startDay, timezone);
+    // Inclusive of the end day: the window closes at the following midnight,
+    // capped at now, mirroring the weekend and toDate shapes.
+    const endRaw = fromZonedTime(subDays(endDay, -1), timezone);
+    const end = endRaw.getTime() > now.getTime() ? now : endRaw;
+    return { startDateTime: formatForZm(start, timezone), endDateTime: formatForZm(end, timezone) };
   }
 
   if (weekendShape) {

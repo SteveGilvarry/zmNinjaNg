@@ -2,8 +2,10 @@ Developer Guide
 ===============
 
 This guide teaches you how to work on the zmNinjaNg codebase. It is written for
-developers who may not have React experience, explaining concepts from first
-principles with real examples from the code.
+developers who may not have React experience. It covers the React and Zustand
+basics the app relies on, traces of real user actions through the code, and a
+chapter for each layer, from components and data fetching to testing and the
+assistant.
 
 **New to React?** Start with :doc:`02-react-fundamentals`, then
 :doc:`03-state-management-zustand`.
@@ -53,7 +55,7 @@ links into the reference chapters.
    go2rtc-integration
 
 
-State Types
+State types
 -----------
 
 .. list-table::
@@ -78,14 +80,13 @@ State Types
      - The ZoneMinder server is the authority, and the app holds a copy that
        can go out of date
 
-The three are not interchangeable, and picking the wrong one is the most common
-structural mistake in this codebase. ``useState`` and Zustand are taught in
+``useState`` and Zustand are taught in
 :doc:`02-react-fundamentals` and :doc:`03-state-management-zustand`. React
 Query, the cache that holds everything fetched from a ZoneMinder server, is
 also introduced in :doc:`02-react-fundamentals`; this app's use of it is in
 :doc:`07-api-and-data-fetching`.
 
-File Organization
+File organization
 -----------------
 
 ::
@@ -115,7 +116,7 @@ next to the code they cover, so ``lib/security/crypto.ts`` is tested by
 ``lib/security/__tests__/crypto.test.ts``. ``src/tests/`` holds only the Vitest
 setup file and the plugin mocks it registers.
 
-Development Quick Start
+Development quick start
 -----------------------
 
 Run the first ``npm install`` at the repository root, not in ``app/``. That is

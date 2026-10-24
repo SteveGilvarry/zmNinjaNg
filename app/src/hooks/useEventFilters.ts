@@ -10,9 +10,11 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useLocation } from 'react-router-dom';
 import { useCurrentProfile } from './useCurrentProfile';
 import { useProfileStore } from '../stores/profile';
-import { useSettingsStore, type ProfileSettings } from '../stores/settings';
+import { useSettingsStore, type LinkedEventFilter, type ProfileSettings } from '../stores/settings';
 import type { EventFilters } from '../api/events';
 import { log, LogLevel } from '../lib/logger';
+import { ZM_LINKED_CAUSE } from '../lib/zm/zm-constants';
+import { withFreshQuickRange } from '../lib/time';
 
 /** Sentinel value for the "All tagged events" filter option */
 export const ALL_TAGS_FILTER_ID = '__all_tags__';
@@ -38,6 +40,8 @@ interface UseEventFiltersReturn {
   favoritesOnly: boolean;
   archivedOnly: boolean;
   onlyDetectedObjects: boolean;
+  /** Linked recordings: every event, only linked ones, or none (refs #493). */
+  linkedFilter: LinkedEventFilter;
   activeQuickRange: number | null;
   setSelectedMonitorIds: (ids: string[]) => void;
   setSelectedTagIds: (ids: string[]) => void;
@@ -46,9 +50,14 @@ interface UseEventFiltersReturn {
   setFavoritesOnly: (enabled: boolean) => void;
   setArchivedOnly: (enabled: boolean) => void;
   setOnlyDetectedObjects: (enabled: boolean) => void;
+  setLinkedFilter: (value: LinkedEventFilter) => void;
   setActiveQuickRange: (hours: number | null) => void;
   applyFilters: (overrides?: DateRangeOverrides) => void;
   clearFilters: () => void;
+  /** Move an active quick range's window up to now; false when there is none to move. */
+  refreshQuickRange: () => boolean;
+  /** Replace every filter field with a saved snapshot (refs #544). */
+  loadFilters: (saved: ProfileSettings['eventsPageFilters']) => void;
   clearDateRange: () => void;
   toggleMonitorSelection: (monitorId: string) => void;
   toggleTagSelection: (tagId: string) => void;
@@ -94,6 +103,42 @@ interface UrlFilterValues {
   archived: string | null;
 }
 
+type UrlFilterState = Pick<ProfileSettings['eventsPageFilters'],
+  'monitorIds' | 'tagIds' | 'favoritesOnly' | 'archivedOnly'> & {
+  startDateTime?: string;
+  endDateTime?: string;
+};
+
+/** The search params with the URL-synced filter fields set to `f`. */
+function withUrlFilters(searchParams: URLSearchParams, f: UrlFilterState): URLSearchParams {
+  const params = new URLSearchParams(searchParams);
+  if (!params.has('sort')) params.set('sort', 'StartDateTime');
+  if (!params.has('direction')) params.set('direction', 'desc');
+  const values: Record<(typeof URL_FILTER_KEYS)[number], string | undefined> = {
+    monitorId: f.monitorIds.join(','),
+    startDateTime: f.startDateTime,
+    endDateTime: f.endDateTime,
+    favorites: f.favoritesOnly ? 'true' : undefined,
+    archived: f.archivedOnly ? 'true' : undefined,
+    // In All mode these tokens are tag NAMES, not ids: tag ids are per-server
+    // and collide, so the aggregate selection is keyed by name and
+    // resolveOwnTagIds maps it back per profile (useScopedEventTags). The name
+    // therefore lands in ?tagIds= too, and a URL copied from All mode into
+    // single mode asks ZoneMinder for Tags.Id:<name>, which matches nothing.
+    //
+    // Left as is deliberately: the filter still reads correctly in the mode it
+    // was made in, the failure is an empty list rather than wrong events, and
+    // the fix is a mode marker in the URL plus a resolver on the way back in -
+    // new plumbing for a cross-mode link nobody shares (refs #337).
+    tagIds: f.tagIds.join(','),
+  };
+  for (const key of URL_FILTER_KEYS) {
+    if (values[key]) params.set(key, values[key]);
+    else params.delete(key);
+  }
+  return params;
+}
+
 /** True if any deep-link filter param is present in the URL. */
 function hasUrlFilters(searchParams: URLSearchParams): boolean {
   return URL_FILTER_KEYS.some((key) => searchParams.has(key));
@@ -119,6 +164,7 @@ interface InitialFilterState {
   favoritesOnly: boolean;
   archivedOnly: boolean;
   onlyDetectedObjects: boolean;
+  linkedFilter: LinkedEventFilter;
   activeQuickRange: number | null;
 }
 
@@ -146,9 +192,11 @@ function resolveInitialFilters(
       favoritesOnly: url.favorites === 'true',
       archivedOnly: url.archived === 'true',
       onlyDetectedObjects: false,
+      linkedFilter: 'all',
       activeQuickRange: null,
     };
   }
+  if (saved) saved = withFreshQuickRange(saved);
   return {
     monitorIds: saved?.monitorIds ?? [],
     tagIds: saved?.tagIds ?? [],
@@ -157,6 +205,9 @@ function resolveInitialFilters(
     favoritesOnly: saved?.favoritesOnly ?? false,
     archivedOnly: saved?.archivedOnly ?? false,
     onlyDetectedObjects: saved?.onlyDetectedObjects ?? false,
+    // A bucket persisted before this key existed has no value for it, and the
+    // settings object is spread rather than deep-merged (refs #493).
+    linkedFilter: saved?.linkedFilter ?? 'all',
     activeQuickRange: saved?.activeQuickRange ?? null,
   };
 }
@@ -193,6 +244,7 @@ export function useEventFilters(): UseEventFiltersReturn {
   const [archivedOnly, _setArchivedOnly] = useState(initial.archivedOnly);
   const [selectedTagIds, _setTagIds] = useState<string[]>(initial.tagIds);
   const [onlyDetectedObjects, _setOnlyDetected] = useState(initial.onlyDetectedObjects);
+  const [linkedFilter, _setLinkedFilter] = useState<LinkedEventFilter>(initial.linkedFilter);
   const [activeQuickRange, _setActiveQuickRange] = useState<number | null>(initial.activeQuickRange);
 
   // Wrapped setters that also save to settings store immediately.
@@ -235,6 +287,11 @@ export function useEventFilters(): UseEventFiltersReturn {
     if (profileIdRef.current) saveFilterField(profileIdRef.current, 'onlyDetectedObjects', enabled);
   }, []);
 
+  const setLinkedFilter = useCallback((value: LinkedEventFilter) => {
+    _setLinkedFilter(value);
+    if (profileIdRef.current) saveFilterField(profileIdRef.current, 'linkedFilter', value);
+  }, []);
+
   const setActiveQuickRange = useCallback((hours: number | null) => {
     _setActiveQuickRange(hours);
     if (profileIdRef.current) saveFilterField(profileIdRef.current, 'activeQuickRange', hours);
@@ -242,7 +299,9 @@ export function useEventFilters(): UseEventFiltersReturn {
 
   // ----- Restore filters from settings on mount / profile change -----
   // Does NOT trigger auto-save because it uses the raw _set* functions.
-  const prevSettingsRef = useRef<string>('');
+  // Seeded with the bucket `initial` hydrated from, so the mount run does not
+  // put back the stale window resolveInitialFilters re-anchored (refs #556).
+  const prevSettingsRef = useRef<string>(JSON.stringify(settings.eventsPageFilters));
   useEffect(() => {
     // Symmetry with the write path, not a covered branch: initial state
     // already hydrates synchronously from the same bucket, and the profile
@@ -267,6 +326,7 @@ export function useEventFilters(): UseEventFiltersReturn {
     _setFavoritesOnly(saved.favoritesOnly);
     _setArchivedOnly(saved.archivedOnly ?? false);
     _setOnlyDetected(saved.onlyDetectedObjects);
+    _setLinkedFilter(saved.linkedFilter ?? 'all');
     _setActiveQuickRange(saved.activeQuickRange ?? null);
   }, [currentProfileId, settings.eventsPageFilters, searchParams]);
 
@@ -276,15 +336,16 @@ export function useEventFilters(): UseEventFiltersReturn {
     if (isFirstRender.current) {
       isFirstRender.current = false;
 
-      if (hasUrlFilters(searchParams)) {
-        const { monitorId: m, tagIds: t, startDateTime: s, endDateTime: e, favorites: f, archived: a } = readUrlFilters(searchParams);
-        // Use wrapped setters so URL filters persist to settings store
-        setSelectedMonitorIds(m ? m.split(',') : []);
-        setSelectedTagIds(t ? t.split(',') : []);
-        setStartDateInput(s ? formatInputDate(s) : '');
-        setEndDateInput(e ? formatInputDate(e) : '');
-        setFavoritesOnly(f === 'true');
-        setArchivedOnly(a === 'true');
+      // Store the whole filter the URL produced, not only the fields it
+      // carries: the fields it resets must not keep their old stored values,
+      // or the store (which a preset saves) disagrees with the screen (refs #544).
+      // The loaded preset no longer describes that filter, so its name goes too
+      // (refs #546).
+      if (hasUrlFilters(searchParams) && profileIdRef.current) {
+        useSettingsStore.getState().updateProfileSettings(profileIdRef.current, {
+          eventsPageFilters: initial,
+          activeEventFilterPreset: '',
+        });
       }
       return;
     }
@@ -297,7 +358,7 @@ export function useEventFilters(): UseEventFiltersReturn {
     if (endDT !== null) _setEndDate(formatInputDate(endDT));
     if (favorites !== null) _setFavoritesOnly(favorites === 'true');
     if (archived !== null) _setArchivedOnly(archived === 'true');
-  }, [searchParams]);
+  }, [searchParams, initial]);
 
   // Derive EventFilters from local state (not URL).
   const filters: EventFilters = useMemo(
@@ -310,8 +371,13 @@ export function useEventFilters(): UseEventFiltersReturn {
       endDateTime: endDateInput || undefined,
       notesRegexp: onlyDetectedObjects ? 'detected:' : undefined,
       archived: archivedOnly || undefined,
+      // One cause, two directions: ZoneMinder matches Cause REGEXP for the
+      // events a linked monitor recorded, and Cause NOT REGEXP for everything
+      // else (refs #493).
+      cause: linkedFilter === 'only' ? ZM_LINKED_CAUSE : undefined,
+      causeExclude: linkedFilter === 'hide' ? ZM_LINKED_CAUSE : undefined,
     }),
-    [searchParams, settings.defaultEventLimit, selectedMonitorIds, startDateInput, endDateInput, onlyDetectedObjects, archivedOnly]
+    [searchParams, settings.defaultEventLimit, selectedMonitorIds, startDateInput, endDateInput, onlyDetectedObjects, archivedOnly, linkedFilter]
   );
 
   // "Apply" syncs current filters to URL for deep linking / sharing.
@@ -321,56 +387,31 @@ export function useEventFilters(): UseEventFiltersReturn {
     const effectiveStart = overrides && 'startDateTime' in overrides ? overrides.startDateTime : startDateInput;
     const effectiveEnd = overrides && 'endDateTime' in overrides ? overrides.endDateTime : endDateInput;
 
-    const newParams = new URLSearchParams(searchParams);
-    if (!newParams.has('sort')) newParams.set('sort', 'StartDateTime');
-    if (!newParams.has('direction')) newParams.set('direction', 'desc');
-
-    if (selectedMonitorIds.length > 0) {
-      newParams.set('monitorId', selectedMonitorIds.join(','));
-    } else {
-      newParams.delete('monitorId');
-    }
-    if (effectiveStart) {
-      newParams.set('startDateTime', effectiveStart);
-    } else {
-      newParams.delete('startDateTime');
-    }
-    if (effectiveEnd) {
-      newParams.set('endDateTime', effectiveEnd);
-    } else {
-      newParams.delete('endDateTime');
-    }
-    if (favoritesOnly) {
-      newParams.set('favorites', 'true');
-    } else {
-      newParams.delete('favorites');
-    }
-    if (archivedOnly) {
-      newParams.set('archived', 'true');
-    } else {
-      newParams.delete('archived');
-    }
-    // In All mode these tokens are tag NAMES, not ids: tag ids are per-server
-    // and collide, so the aggregate selection is keyed by name and
-    // resolveOwnTagIds maps it back per profile (useScopedEventTags). The name
-    // therefore lands in ?tagIds= too, and a URL copied from All mode into
-    // single mode asks ZoneMinder for Tags.Id:<name>, which matches nothing.
-    //
-    // Left as is deliberately: the filter still reads correctly in the mode it
-    // was made in, the failure is an empty list rather than wrong events, and
-    // the fix is a mode marker in the URL plus a resolver on the way back in -
-    // new plumbing for a cross-mode link nobody shares (refs #337).
-    if (selectedTagIds.length > 0) {
-      newParams.set('tagIds', selectedTagIds.join(','));
-    } else {
-      newParams.delete('tagIds');
-    }
-
-    setSearchParams(newParams, { replace: true, state: location.state });
+    setSearchParams(
+      withUrlFilters(searchParams, {
+        monitorIds: selectedMonitorIds, tagIds: selectedTagIds, startDateTime: effectiveStart,
+        endDateTime: effectiveEnd, favoritesOnly, archivedOnly,
+      }),
+      { replace: true, state: location.state },
+    );
   }, [
     selectedMonitorIds, selectedTagIds, startDateInput, endDateInput, favoritesOnly, archivedOnly,
     searchParams, setSearchParams, location.state,
   ]);
+
+  // A refresh on "past 4 hours" means the past 4 hours from now, not from when
+  // the chip was pressed. The new range changes the query key, which fetches it,
+  // so the caller only refetches when this returns false (refs #556).
+  const refreshQuickRange = useCallback((): boolean => {
+    const { startDateTime, endDateTime } = withFreshQuickRange({
+      startDateTime: startDateInput, endDateTime: endDateInput, activeQuickRange,
+    });
+    if (startDateTime === startDateInput && endDateTime === endDateInput) return false;
+    setStartDateInput(startDateTime);
+    setEndDateInput(endDateTime);
+    applyFilters({ startDateTime, endDateTime });
+    return true;
+  }, [startDateInput, endDateInput, activeQuickRange, setStartDateInput, setEndDateInput, applyFilters]);
 
   const clearFilters = useCallback(() => {
     // Use wrapped setters so clearing also saves to settings
@@ -381,6 +422,7 @@ export function useEventFilters(): UseEventFiltersReturn {
     setFavoritesOnly(false);
     setArchivedOnly(false);
     setOnlyDetectedObjects(false);
+    setLinkedFilter('all');
     setActiveQuickRange(null);
 
     const newParams = new URLSearchParams(searchParams);
@@ -393,7 +435,27 @@ export function useEventFilters(): UseEventFiltersReturn {
     newParams.delete('favorites');
     newParams.delete('archived');
     setSearchParams(newParams, { replace: true, state: location.state });
-  }, [searchParams, setSearchParams, location.state, setSelectedMonitorIds, setSelectedTagIds, setStartDateInput, setEndDateInput, setFavoritesOnly, setArchivedOnly, setOnlyDetectedObjects]);
+  }, [searchParams, setSearchParams, location.state, setSelectedMonitorIds, setSelectedTagIds, setStartDateInput, setEndDateInput, setFavoritesOnly, setArchivedOnly, setOnlyDetectedObjects, setLinkedFilter]);
+
+  // Replace the whole filter with a saved one (refs #544). A quick range is
+  // re-anchored to now: "past 4 hours" saved last week means the past 4 hours.
+  const loadFilters = useCallback((saved: ProfileSettings['eventsPageFilters']) => {
+    const quickRange = saved.activeQuickRange ?? null;
+    const { startDateTime, endDateTime } = withFreshQuickRange(saved);
+    setSelectedMonitorIds(saved.monitorIds);
+    setSelectedTagIds(saved.tagIds);
+    setStartDateInput(startDateTime);
+    setEndDateInput(endDateTime);
+    setFavoritesOnly(saved.favoritesOnly);
+    setArchivedOnly(saved.archivedOnly ?? false);
+    setOnlyDetectedObjects(saved.onlyDetectedObjects);
+    setLinkedFilter(saved.linkedFilter ?? 'all');
+    setActiveQuickRange(quickRange);
+    setSearchParams(
+      withUrlFilters(searchParams, { ...saved, startDateTime, endDateTime, archivedOnly: saved.archivedOnly ?? false }),
+      { replace: true, state: location.state },
+    );
+  }, [searchParams, setSearchParams, location.state, setSelectedMonitorIds, setSelectedTagIds, setStartDateInput, setEndDateInput, setFavoritesOnly, setArchivedOnly, setOnlyDetectedObjects, setLinkedFilter, setActiveQuickRange]);
 
   // Clear only the time filter, leaving monitor/tag/favorite scope intact.
   // The "x" beside the quick-range chips uses this so removing the time window
@@ -439,13 +501,14 @@ export function useEventFilters(): UseEventFiltersReturn {
         favoritesOnly ? 1 : null,
         archivedOnly ? 1 : null,
         onlyDetectedObjects ? 1 : null,
+        linkedFilter !== 'all' ? 1 : null,
       ].filter(Boolean).length,
-    [selectedMonitorIds.length, selectedTagIds.length, startDateInput, endDateInput, favoritesOnly, archivedOnly, onlyDetectedObjects]
+    [selectedMonitorIds.length, selectedTagIds.length, startDateInput, endDateInput, favoritesOnly, archivedOnly, onlyDetectedObjects, linkedFilter]
   );
 
   return {
-    filters, selectedMonitorIds, selectedTagIds, startDateInput, endDateInput, favoritesOnly, archivedOnly, onlyDetectedObjects, activeQuickRange,
-    setSelectedMonitorIds, setSelectedTagIds, setStartDateInput, setEndDateInput, setFavoritesOnly, setArchivedOnly, setOnlyDetectedObjects, setActiveQuickRange,
-    applyFilters, clearFilters, clearDateRange, toggleMonitorSelection, toggleTagSelection, activeFilterCount,
+    filters, selectedMonitorIds, selectedTagIds, startDateInput, endDateInput, favoritesOnly, archivedOnly, onlyDetectedObjects, linkedFilter, activeQuickRange,
+    setSelectedMonitorIds, setSelectedTagIds, setStartDateInput, setEndDateInput, setFavoritesOnly, setArchivedOnly, setOnlyDetectedObjects, setLinkedFilter, setActiveQuickRange,
+    applyFilters, refreshQuickRange, clearFilters, loadFilters, clearDateRange, toggleMonitorSelection, toggleTagSelection, activeFilterCount,
   };
 }

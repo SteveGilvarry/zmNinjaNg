@@ -153,6 +153,9 @@ export async function getEvents(client: ApiClient, profileId: ProfileId, filters
     const formattedStart = filters.startDateTime.replace('T', ' ');
     addFilterSegment(`StartDateTime >=:${formattedStart}`);
   }
+  if (filters.startDateTimeMax) {
+    addFilterSegment(`StartDateTime <=:${filters.startDateTimeMax.replace('T', ' ')}`);
+  }
   if (filters.endDateTime) {
     const formattedEnd = filters.endDateTime.replace('T', ' ');
     addFilterSegment(`EndDateTime <=:${formattedEnd}`);
@@ -165,6 +168,9 @@ export async function getEvents(client: ApiClient, profileId: ProfileId, filters
   }
   if (filters.cause) {
     addFilterSegment(`Cause REGEXP:${filters.cause}`);
+  }
+  if (filters.causeExclude) {
+    addFilterSegment(`Cause NOT REGEXP:${filters.causeExclude}`);
   }
   if (filters.archived) {
     addFilterSegment('Archived:1');

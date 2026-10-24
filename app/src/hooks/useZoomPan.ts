@@ -9,10 +9,15 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useGesture } from '@use-gesture/react';
 
 interface UseZoomPanOptions {
-  maxScale?: number;
   onSwipeLeft?: () => void;
   onSwipeRight?: () => void;
   swipeEnabled?: boolean;
+  /** Off: no gestures, keys, grab cursor or touch-action, so the page has
+   *  them; the current zoom stays applied. Default on. */
+  enabled?: boolean;
+  /** Arrow keys pan when zoomed. Off where several views zoom at once, since
+   *  the keys are window-wide and would pan them all. Default on. */
+  keyboard?: boolean;
 }
 
 interface TransformState {
@@ -28,10 +33,11 @@ const PAN_STEP = 80;
 const WHEEL_STEP = 0.15;
 
 export function useZoomPan({
-  maxScale = 4,
   onSwipeLeft,
   onSwipeRight,
   swipeEnabled = false,
+  enabled = true,
+  keyboard = true,
 }: UseZoomPanOptions = {}) {
   const [isZoomed, setIsZoomed] = useState(false);
   const [displayScale, setDisplayScale] = useState(1);
@@ -57,7 +63,6 @@ export function useZoomPan({
     innerElRef.current = el;
     if (el) {
       el.style.transformOrigin = '0 0';
-      el.style.willChange = 'transform';
       el.style.width = '100%';
       el.style.height = '100%';
     }
@@ -75,7 +80,10 @@ export function useZoomPan({
     (s: number, x: number, y: number, animate: boolean) => {
       // Fit is the floor. Smaller than the frame is never a state a user
       // asked for, and it used to be one they could only leave by pinching out.
-      const scale = Math.max(1, Math.min(maxScale, s));
+      // There is no ceiling: a 400% one stopped short of the detail people
+      // zoom in for, and the picture's own resolution is the real limit
+      // (refs #478).
+      const scale = Math.max(1, s);
       let cx = x;
       let cy = y;
 
@@ -91,11 +99,18 @@ export function useZoomPan({
       stateRef.current = { scale, x: cx, y: cy };
 
       if (innerElRef.current) {
-        innerElRef.current.style.transition = animate ? 'transform 0.2s ease-out' : 'none';
-        innerElRef.current.style.transform = `translate(${cx}px, ${cy}px) scale(${scale})`;
+        const el = innerElRef.current;
+        el.style.transition = animate ? 'transform 0.2s ease-out' : 'none';
+        // At identity, no transform at all: a transformed (or will-change:
+        // transform) element is the containing block for every fixed-position
+        // descendant, which trapped video.js's full-window player inside the
+        // card instead of the viewport (refs #462).
+        const identity = scale === 1 && cx === 0 && cy === 0;
+        el.style.transform = identity ? '' : `translate(${cx}px, ${cy}px) scale(${scale})`;
+        el.style.willChange = identity ? '' : 'transform';
       }
     },
-    [maxScale],
+    [],
   );
 
   const syncState = useCallback(() => {
@@ -115,13 +130,13 @@ export function useZoomPan({
     const container = containerRef.current;
     if (!container) return;
     const { width, height } = container.getBoundingClientRect();
-    const newScale = Math.min(maxScale, cur.scale + ZOOM_STEP);
+    const newScale = cur.scale + ZOOM_STEP;
     const ratio = newScale / cur.scale;
     const cx = width / 2;
     const cy = height / 2;
     applyTransform(newScale, cx - (cx - cur.x) * ratio, cy - (cy - cur.y) * ratio, true);
     syncState();
-  }, [applyTransform, maxScale, syncState]);
+  }, [applyTransform, syncState]);
 
   const zoomOut = useCallback(() => {
     const cur = stateRef.current;
@@ -186,7 +201,7 @@ export function useZoomPan({
         // Scroll up zooms in, scroll down zooms out. Lower bound is 1 (fit) so
         // the wheel never shrinks the image below the container.
         const factor = dirY < 0 ? 1 + WHEEL_STEP : 1 - WHEEL_STEP;
-        const newScale = Math.max(1, Math.min(maxScale, cur.scale * factor));
+        const newScale = Math.max(1, cur.scale * factor);
         if (newScale === cur.scale) return;
         const ratio = newScale / cur.scale;
         applyTransform(newScale, fx - (fx - cur.x) * ratio, fy - (fy - cur.y) * ratio, false);
@@ -259,6 +274,7 @@ export function useZoomPan({
     },
     {
       target: containerRef,
+      enabled,
       eventOptions: { passive: false },
       pinch: {
         // Floor at fit, not at minScale: the wheel path already clamps to 1,
@@ -267,10 +283,15 @@ export function useZoomPan({
         // while unzoomed, the browser can claim a touch and cancel a pinch
         // half way through, and a half-recognised one used to land on that
         // floor - which is the "it zooms out the moment I touch a feed".
-        scaleBounds: { min: 1, max: maxScale },
+        scaleBounds: { min: 1, max: Infinity },
         // And it takes a real pinch to start one: a stray touch that the
         // browser is about to turn into a scroll should not nudge the zoom.
         threshold: 0.1,
+        // use-gesture otherwise resumes each pinch from the last pinch's
+        // offset, which a reset or a button zoom never touches: after a
+        // fullscreen toggle or a monitor step, the first pinch jumped back to
+        // the old magnification (refs #489).
+        from: () => [stateRef.current.scale, 0],
         rubberband: true,
       },
       // Pointer events (no touch:true) so mouse drag pans on desktop too.
@@ -280,12 +301,13 @@ export function useZoomPan({
     },
   );
 
-  // Keyboard pan when zoomed (desktop). Only intercepts arrows while zoomed so
-  // native page scrolling and other shortcuts keep working at 1x. Ignores
-  // arrows while typing in a form field.
+  // Keyboard pan when zoomed (desktop). At 1x, left/right step between items
+  // like a swipe when swiping is on (refs #533); otherwise arrows pass through
+  // so native page scrolling and other shortcuts keep working. Ignores arrows
+  // while typing in a form field.
   useEffect(() => {
+    if (!enabled || !keyboard) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (stateRef.current.scale <= ZOOM_THRESHOLD) return;
       const el = document.activeElement as HTMLElement | null;
       if (
         el &&
@@ -294,6 +316,19 @@ export function useZoomPan({
           el.tagName === 'SELECT' ||
           el.isContentEditable)
       ) {
+        return;
+      }
+      if (stateRef.current.scale <= ZOOM_THRESHOLD) {
+        // A focused slider or menu may already have used the arrow, and a
+        // modified arrow belongs to the browser (Alt+Left is back).
+        if (!swipeEnabled || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          onSwipeLeft?.();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          onSwipeRight?.();
+        }
         return;
       }
       switch (e.key) {
@@ -317,7 +352,7 @@ export function useZoomPan({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [panLeft, panRight, panUp, panDown]);
+  }, [enabled, keyboard, panLeft, panRight, panUp, panDown, swipeEnabled, onSwipeLeft, onSwipeRight]);
 
   // Grab cursor when zoomed so desktop users discover drag-to-pan.
   useEffect(() => {
@@ -326,8 +361,8 @@ export function useZoomPan({
     // react-hooks/immutability.
     const el = containerRef.current;
     if (!el) return;
-    el.style.cursor = isZoomed ? 'grab' : '';
-  }, [isZoomed, containerEl]);
+    el.style.cursor = enabled && isZoomed ? 'grab' : '';
+  }, [enabled, isZoomed, containerEl]);
 
   // Apply touch/drag styles to container and block the browser's native image
   // drag (ghost image) so a mouse drag pans instead of dragging the picture.
@@ -345,7 +380,7 @@ export function useZoomPan({
     // this once the node exists, and styling a value held in state trips
     // react-hooks/immutability.
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || !enabled) return;
     el.classList.add('no-native-drag');
     el.style.touchAction = isZoomed ? 'none' : 'pan-y';
     const onDragStart = (e: Event) => e.preventDefault();
@@ -355,7 +390,7 @@ export function useZoomPan({
       el.style.touchAction = '';
       el.removeEventListener('dragstart', onDragStart);
     };
-  }, [containerEl, isZoomed]);
+  }, [enabled, containerEl, isZoomed]);
 
   return {
     ref: setContainer,

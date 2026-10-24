@@ -24,6 +24,8 @@ import { EmptyState } from '../components/ui/empty-state';
 import { resolveQueryError } from '../lib/query/query-error';
 import { RefreshButton } from '../components/common/RefreshButton';
 import { MonitorCard } from '../components/monitors/MonitorCard';
+import { MonitorPageControls } from '../components/monitors/MonitorPageControls';
+import { useMonitorPaging } from '../hooks/useMonitorPaging';
 import { ViewOptionsMenu, FeedFitItems, AnalysisFramesItem, ViewOptionsSeparator } from '../components/common/view-options';
 import { NinjiiToolbarButton } from '../components/assistant/NinjiiToolbarButton';
 import { MonitorSettingsDialog } from '../components/monitor-detail/MonitorSettingsDialog';
@@ -31,8 +33,11 @@ import { usePermissions } from '../hooks/usePermissions';
 import { canEditMonitorSettings, canViewMonitors } from '../lib/permissions/zm-permissions';
 import { isPermissionDenied } from '../lib/permissions/permission-error';
 import { markPermissionDenied, useIsPermissionDenied } from '../stores/permissions';
-import { filterMonitorsByGroup } from '../lib/monitor/filters';
+import { filterMonitorsByGroup, countMonitorsByProfile } from '../lib/monitor/filters';
+import { groupByOwningProfile } from '../lib/profile/profile-sections';
+import { ProfileSectionList } from '../components/profiles/ProfileSectionList';
 import { useGroupFilter } from '../hooks/useGroupFilter';
+import { useSkipOfflineMonitors } from '../hooks/useSkipOfflineMonitors';
 import { GroupFilterSelect } from '../components/filters/GroupFilterSelect';
 import type { Monitor, MonitorStatus, ProfileId } from '../api/types';
 import { NotificationBadge } from '../components/NotificationBadge';
@@ -66,6 +71,9 @@ export default function Monitors() {
   // Group filter is current-profile-scoped (settings + groups query both key
   // off it); All mode skips it until Phase 3 extends it across servers.
   const { isFilterActive, filteredMonitorIds, isFilterReady } = useGroupFilter();
+  // "Skip offline monitors" (Settings > Live Streaming): a monitor with no
+  // picture to show never reaches the grid (refs #527).
+  const keepMonitor = useSkipOfflineMonitors();
   const gridContainerRef = useRef<HTMLDivElement>(null);
 
   const handleMonitorGridChange = useCallback((cols: number) => {
@@ -96,14 +104,18 @@ export default function Monitors() {
 
   const renderItems = useMemo((): MonitorGridItem[] => {
     if (isAllMode) {
-      return scopedMonitors.map((s) => ({
-        Monitor: s.item.Monitor,
-        Monitor_Status: s.item.Monitor_Status,
-        profileId: s.profileId,
-        profileChip: s.profileName,
-      }));
+      return scopedMonitors
+        .filter((s) => keepMonitor(s.item))
+        .map((s) => ({
+          Monitor: s.item.Monitor,
+          Monitor_Status: s.item.Monitor_Status,
+          profileId: s.profileId,
+          profileChip: s.profileName,
+        }));
     }
-    const unwrapped = scopedMonitors.map((s) => s.item);
+    // Offline monitors leave before the group filter: the two are independent,
+    // and a group whose cameras are all down then renders empty, not stale.
+    const unwrapped = scopedMonitors.filter((s) => keepMonitor(s.item)).map((s) => s.item);
     // Apply group filter if active. An empty id list means the group resolved
     // to nothing (or groups have not loaded yet), so show none rather than
     // falling back to every monitor.
@@ -113,36 +125,45 @@ export default function Monitors() {
         ? []
         : filterMonitorsByGroup(unwrapped, filteredMonitorIds);
     return filtered.map(({ Monitor, Monitor_Status }) => ({ Monitor, Monitor_Status }));
-  }, [isAllMode, scopedMonitors, isFilterActive, filteredMonitorIds]);
+  }, [isAllMode, scopedMonitors, isFilterActive, filteredMonitorIds, keepMonitor]);
+
+  // Paging (refs #507, see lib/monitor/paging). `renderItems` stays the whole
+  // scope, which the header count and the error strips describe; only what is
+  // rendered is sliced.
+  const paging = useMonitorPaging({
+    items: renderItems,
+    pageSize: settings.monitorsPerPage,
+    resetKey: `${currentProfileId ?? ''}:${isFilterActive ? filteredMonitorIds.join(',') : ''}`,
+  });
 
   // Raw per-profile monitor counts, independent of the group filter above:
   // used only to decide whether a profile's error strip shows (a profile
   // filtered down to zero by the group filter still "has data").
-  const monitorCountByProfile = useMemo(() => {
-    const counts = new Map<ProfileId, number>();
-    for (const s of scopedMonitors) {
-      counts.set(s.profileId, (counts.get(s.profileId) ?? 0) + 1);
-    }
-    return counts;
-  }, [scopedMonitors]);
+  const monitorCountByProfile = useMemo(() => countMonitorsByProfile(scopedMonitors), [scopedMonitors]);
 
   // useMonitorNewEvents stays current-profile-scoped for single mode, sharing
   // its watermarks keyed by one profile id. All mode fans the equivalent
   // query out per owning profile via useScopedMonitorNewEvents (refs #337).
+  //
+  // Over the PAGE, not the whole scope: this is one request per monitor, so a
+  // 74-camera account fired 74 of them at mount and they compete for the same
+  // six connections per host the feeds need (refs #507). A card that is not
+  // rendered has no badge to fill, and its watermark is untouched until you
+  // turn to its page - which is correct, since you have not looked at it.
   const monitorIds = useMemo(
-    () => (isAllMode ? [] : renderItems.map(({ Monitor }) => Monitor.Id)),
-    [isAllMode, renderItems]
+    () => (isAllMode ? [] : paging.items.map(({ Monitor }) => Monitor.Id)),
+    [isAllMode, paging.items]
   );
   const { counts: newEventCounts, newest: newestEventAt } = useMonitorNewEvents(monitorIds);
 
   const scopedMonitorRefs = useMemo(
     () =>
       isAllMode
-        ? renderItems
+        ? paging.items
             .filter((item): item is MonitorGridItem & { profileId: ProfileId } => item.profileId !== undefined)
             .map(({ Monitor, profileId }) => ({ profileId, monitorId: Monitor.Id }))
         : [],
-    [isAllMode, renderItems]
+    [isAllMode, paging.items]
   );
   const { counts: scopedNewEventCounts, newest: scopedNewestEventAt } =
     useScopedMonitorNewEvents(scopedMonitorRefs);
@@ -308,18 +329,7 @@ export default function Monitors() {
   // Section renderItems by owning server when the toggle is on. All mode
   // only - single mode never has more than one profile to group by.
   const groupedSections = isAllMode && settings.monitorsGroupByServer
-    ? Array.from(
-        renderItems.reduce((byProfile, item) => {
-          const key = item.profileId as ProfileId;
-          const existing = byProfile.get(key);
-          if (existing) {
-            existing.items.push(item);
-          } else {
-            byProfile.set(key, { profileName: item.profileChip ?? '', items: [item] });
-          }
-          return byProfile;
-        }, new Map<ProfileId, { profileName: string; items: MonitorGridItem[] }>())
-      )
+    ? groupByOwningProfile(paging.items)
     : null;
 
   return (
@@ -381,6 +391,14 @@ export default function Monitors() {
             />
           )}
           <NinjiiToolbarButton />
+          {paging.isPaged && (
+            <MonitorPageControls
+              page={paging.page}
+              pages={paging.pages}
+              onGoToPage={paging.goToPage}
+              testIdPrefix="monitors"
+            />
+          )}
           <RefreshButton
             className="h-8 w-8 sm:h-9 sm:w-9"
             data-testid="monitors-refresh-button"
@@ -447,22 +465,16 @@ export default function Monitors() {
               className="p-8 text-center border rounded-lg bg-muted/20 text-muted-foreground"
             />
           </div>
-        ) : groupedSections ? (
-          <div className="space-y-6">
-            {groupedSections.map(([profileId, section]) => (
-              <div key={profileId}>
-                <h2
-                  className="text-sm font-semibold text-muted-foreground mb-2 truncate"
-                  title={section.profileName}
-                >
-                  {section.profileName}
-                </h2>
-                {renderMonitorSection(section.items, false)}
-              </div>
-            ))}
-          </div>
+        ) : groupedSections && currentProfileId ? (
+          <ProfileSectionList
+            sections={groupedSections}
+            surface="monitors-group"
+            scopeId={currentProfileId}
+            className="space-y-6"
+            renderItems={(items) => renderMonitorSection(items, false)}
+          />
         ) : (
-          renderMonitorSection(renderItems, true)
+          renderMonitorSection(paging.items, true)
         )}
       </div>
 

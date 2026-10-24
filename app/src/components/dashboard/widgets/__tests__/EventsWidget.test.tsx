@@ -1,14 +1,18 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+vi.mock('../../../../api/store-gates', () => import('../../../../tests/fake-store-gates'));
+vi.mock('../../../../lib/security/secureStorage', () => import('../../../../tests/fake-secure-storage'));
+
 import { EventsWidget } from '../EventsWidget';
-import { useProfileScope } from '../../../../hooks/useProfileScope';
-import { useBandwidthSettings } from '../../../../hooks/useBandwidthSettings';
-import { getSession } from '../../../../services/sessions';
+import * as sessions from '../../../../services/sessions';
 import { getEvents } from '../../../../api/events';
-import { asProfileId } from '../../../../api/types';
-import type { EventData } from '../../../../api/types';
+import { ALL_PROFILES_ID } from '../../../../api/types';
+import type { Profile, EventData } from '../../../../api/types';
+import { seedProfiles, resetProfileFixture, makeProfile, fakeApiClient } from '../../../../tests/profile-fixture';
+import { installApiClient, resetFakeStoreGates } from '../../../../tests/fake-store-gates';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (k: string) => k }),
@@ -16,27 +20,13 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../../../hooks/useDateTimeFormat', () => ({
   useDateTimeFormat: () => ({ fmtDateTimeShort: () => '2:19 PM' }),
 }));
-vi.mock('../../../../hooks/useBandwidthSettings', () => ({
-  useBandwidthSettings: vi.fn(),
-}));
-vi.mock('../../../../hooks/useProfileScope', () => ({
-  useProfileScope: vi.fn(),
-}));
-vi.mock('../../../../services/sessions', () => ({
-  getSession: vi.fn(),
-  getCurrentSession: vi.fn(),
-  // useEventTagMapping (real, transitively pulled in via useEventTags) is
-  // imported through hooks/useCurrentProfile -> stores/profile.ts, which
-  // calls this at module load time - the mock must define it even though
-  // this test never exercises the tag-fetch path.
-  registerSessionsGate: vi.fn(),
-}));
 vi.mock('../../../../api/events', () => ({
   getEvents: vi.fn(),
 }));
 
-const profileA = { id: asProfileId('profile-a'), name: 'Home', timezone: 'UTC' };
-const profileB = { id: asProfileId('profile-b'), name: 'Work', timezone: 'UTC' };
+const profileA = makeProfile('profile-a', { name: 'Home' });
+const profileB = makeProfile('profile-b', { name: 'Work' });
+const profileC = makeProfile('profile-c', { name: 'Cabin' });
 
 function event(id: string, name: string, startDateTime: string): EventData {
   return {
@@ -51,26 +41,26 @@ function event(id: string, name: string, startDateTime: string): EventData {
   } as EventData;
 }
 
-function clientFor(id: string) {
-  return { profile: id } as unknown as import('../../../../api/client').ApiClient;
-}
-
-function mockScope(profiles: Array<typeof profileA>, mode?: 'single' | 'all') {
+// Real profile store + real session registry (fake-store-gates), so
+// getEvents (kept mocked - it's not the sanctioned api/* boundary this file
+// targets) is told which profile's client it received by REFERENCE against
+// the real per-profile session clients, rather than a fabricated marker.
+function seedScope(profiles: Profile[], mode?: 'single' | 'all') {
   const resolvedMode = mode ?? (profiles.length > 1 ? 'all' : 'single');
-  vi.mocked(useProfileScope).mockReturnValue({
-    mode: resolvedMode,
-    profile: resolvedMode === 'single' ? profiles[0] : null,
-    profiles,
-    settings: {},
-  } as never);
+  seedProfiles(profiles, { current: resolvedMode === 'all' ? ALL_PROFILES_ID : profiles[0].id });
+  // Distinct client instances per profile: the fake session registry's
+  // fallback client is otherwise the SAME object for every profile that
+  // doesn't get one installed, which would make a by-reference branch below
+  // match every profile identically.
+  for (const p of profiles) installApiClient(p.id, fakeApiClient());
 }
 
-function renderWidget() {
+function renderWidget(props: React.ComponentProps<typeof EventsWidget> = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <EventsWidget />
+        <EventsWidget {...props} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -79,12 +69,14 @@ function renderWidget() {
 describe('EventsWidget', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useBandwidthSettings).mockReturnValue({ eventsWidgetInterval: 30000 } as never);
-    vi.mocked(getSession).mockImplementation((id) => ({
-      profileId: id,
-      client: clientFor(id),
-      timezone: 'UTC', backend: 'legacy',
-    }));
+    // Every seeded profile below defaults to bandwidthMode 'normal', whose
+    // real getBandwidthSettings() gives eventsWidgetInterval 30000 - the
+    // same value the old mock hardcoded.
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
   });
 
   // profiles.length > 1 as the All-mode signal breaks the moment a delete
@@ -93,7 +85,7 @@ describe('EventsWidget', () => {
   // behavior): chips disappear and links stop deep-linking through /all
   // (refs #337, final fix wave).
   it('a single remaining profile in All mode still chips and deep-links via /all (refs #337)', async () => {
-    mockScope([profileA], 'all');
+    seedScope([profileA], 'all');
     vi.mocked(getEvents).mockResolvedValue({
       events: [event('1', 'Front Door A', '2026-08-03 10:00:00')],
     } as never);
@@ -117,13 +109,13 @@ describe('EventsWidget', () => {
   });
 
   it('All mode: aggregates both profiles\' events with a profile chip per row (refs #337)', async () => {
-    mockScope([profileA, profileB]);
-    vi.mocked(getEvents).mockImplementation(async (client) => {
-      const id = (client as unknown as { profile: string }).profile;
-      return (id === profileA.id
+    seedScope([profileA, profileB]);
+    const clientA = sessions.getSession(profileA.id).client;
+    vi.mocked(getEvents).mockImplementation(async (client) =>
+      (client === clientA
         ? { events: [event('1', 'Front Door A', '2026-08-03 10:00:00')] }
-        : { events: [event('1', 'Back Yard B', '2026-08-03 11:00:00')] }) as never;
-    });
+        : { events: [event('1', 'Back Yard B', '2026-08-03 11:00:00')] }) as never
+    );
 
     renderWidget();
 
@@ -135,7 +127,8 @@ describe('EventsWidget', () => {
   });
 
   it('single mode: no chip, exact single-profile query', async () => {
-    mockScope([profileA]);
+    seedScope([profileA]);
+    const getSessionSpy = vi.spyOn(sessions, 'getSession');
     vi.mocked(getEvents).mockResolvedValue({
       events: [event('9', 'Solo Event', '2026-08-03 09:00:00')],
       pagination: { totalCount: 1 },
@@ -145,23 +138,63 @@ describe('EventsWidget', () => {
 
     await waitFor(() => expect(screen.getByText('Solo Event')).toBeInTheDocument());
     expect(screen.queryByTestId('widget-profile-chip')).toBeNull();
-    expect(getSession).toHaveBeenCalledWith(profileA.id);
+    expect(getSessionSpy).toHaveBeenCalledWith(profileA.id);
   });
 
   it('does not throw when rendered under the All-mode sentinel with zero events yet', () => {
-    mockScope([profileA, profileB]);
+    seedScope([profileA, profileB]);
     vi.mocked(getEvents).mockResolvedValue({ events: [] } as never);
 
     expect(() => renderWidget()).not.toThrow();
   });
 
   it('single profile erroring with zero data shows the error branch, not the empty state (refs #337)', async () => {
-    mockScope([profileA]);
+    seedScope([profileA]);
     vi.mocked(getEvents).mockRejectedValue(new Error('boom'));
 
     renderWidget();
 
     await waitFor(() => expect(screen.getByText(/common\.error/)).toBeInTheDocument());
     expect(screen.queryByText('dashboard.no_recent_events')).toBeNull();
+  });
+
+  // Picks from several servers: each server is asked only for its own
+  // monitors, and a server with no picks is not asked at all (refs #529).
+  it('queries only the servers with picks, each filtered to its own monitor ids', async () => {
+    seedScope([profileA, profileB, profileC]);
+    vi.mocked(getEvents).mockResolvedValue({ events: [] } as never);
+
+    renderWidget({
+      monitorRefs: [
+        { profileId: profileA.id, monitorId: '1' },
+        { profileId: profileB.id, monitorId: '5' },
+        { profileId: profileA.id, monitorId: '2' },
+      ],
+    });
+
+    await waitFor(() => expect(getEvents).toHaveBeenCalledTimes(2));
+    const filterByProfile = Object.fromEntries(
+      vi.mocked(getEvents).mock.calls.map(([, profileId, filters]) => [profileId, filters?.monitorId])
+    );
+    expect(filterByProfile).toEqual({ [profileA.id]: '1,2', [profileB.id]: '5' });
+  });
+
+  it('with no picks, queries every server unfiltered', async () => {
+    seedScope([profileA, profileB]);
+    vi.mocked(getEvents).mockResolvedValue({ events: [] } as never);
+
+    renderWidget({ monitorRefs: [] });
+
+    await waitFor(() => expect(getEvents).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(getEvents).mock.calls.map(([, , filters]) => filters?.monitorId)).toEqual([undefined, undefined]);
+  });
+
+  it('shows the empty state when every picked server has left the scope', async () => {
+    seedScope([profileA, profileB]);
+
+    renderWidget({ monitorRefs: [{ profileId: profileC.id, monitorId: '1' }] });
+
+    expect(await screen.findByText('dashboard.no_recent_events')).toBeInTheDocument();
+    expect(getEvents).not.toHaveBeenCalled();
   });
 });

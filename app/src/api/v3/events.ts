@@ -51,9 +51,27 @@ function buildEventParams(filters: EventFilters): Record<string, string | number
   if (filters.endDateTime) params.end_time = toV3Timestamp(filters.endDateTime);
   if (filters.minAlarmFrames) params.alarm_frames_min = filters.minAlarmFrames;
   if (filters.archived !== undefined) params.archived = filters.archived ? 'true' : 'false';
+  // zm-api matches cause as a substring; the app only sends the literal 'Linked'.
+  if (filters.cause) params.cause = filters.cause;
   if (filters.sort) params.sort = SORT_MAP[filters.sort] ?? 'start_time';
   if (filters.direction) params.direction = filters.direction;
   return params;
+}
+
+/**
+ * zm-api has no upper bound on start time and no cause exclusion, so those two
+ * filters run here, over the page the server returned. A busy window can come
+ * back short of `limit` as a result.
+ */
+function passesClientFilters(e: EventData, filters: EventFilters): boolean {
+  if (filters.startDateTimeMax) {
+    const start = Date.parse(toV3Timestamp(e.Event.StartDateTime));
+    if (start > Date.parse(toV3Timestamp(filters.startDateTimeMax))) return false;
+  }
+  if (filters.causeExclude && new RegExp(filters.causeExclude).test(e.Event.Cause ?? '')) {
+    return false;
+  }
+  return true;
 }
 
 /** Monitor ids to keep when a comma-separated monitorId filter was supplied. */
@@ -83,7 +101,7 @@ export async function getEvents(
   events = events.filter((e) => {
     if (excluded.has(e.Event.MonitorId)) return false;
     if (allow && !allow.has(e.Event.MonitorId)) return false;
-    return true;
+    return passesClientFilters(e, filters);
   });
   events = events.slice(0, desiredLimit);
 

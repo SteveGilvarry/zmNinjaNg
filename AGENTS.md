@@ -26,15 +26,19 @@ tier; docs reference IDs, never copied text.
 
 ## Process
 
-- P1. Create or use an issue before feature or bug work; land through an
-  issue-linked PR. Commits reference the issue; closing keywords only after
-  the user confirms. If instructed to push directly to the default branch,
+- P1. Create or use an issue before feature or bug work, after checking the
+  out-of-scope ledger and any open PR for the issue (review it rather than
+  writing a second fix); land through an issue-linked PR whose body quotes the
+  issue's acceptance lines. Commits reference the issue; closing keywords
+  only after the user confirms. If instructed to push directly to the default branch,
   do so and verify the issue timeline. Typo-level fixes and doc
   corrections with no behavior change need no issue.
 - P2. Test first: a failing test precedes the implementation of every
   feature and bugfix. A test that has never failed does not demonstrate it
   can catch the bug. Changes an existing gate already covers fully rely on
-  that gate instead of a bespoke new test.
+  that gate instead of a bespoke new test. Gate: the proven-red CI job runs
+  each change's tests against the pre-change code, fails when they pass, and
+  says whether the red was an assertion or only a missing symbol.
 - P3. Run the gates covering the change before every commit; run the full
   suite before push or PR. Never commit after a failed or unrun gate.
 - P4. Read failures and fix the cause. Never blindly retry.
@@ -55,14 +59,16 @@ tier; docs reference IDs, never copied text.
 - C1. Reuse ladder: existing codebase helper, then stdlib, then platform
   feature, then installed dependency, then new code. A new dependency is a
   last resort.
-- C2. Keep files near 400 lines. No dead code, commented-out replacements,
-  or speculative abstractions.
+- C2. Keep files under 400 lines of code. No dead code, commented-out
+  replacements, or speculative abstractions. Gate: the lint ratchet holds
+  the count of over-long files.
 - C3. Never hardcode user-facing text; every locale updates together.
 - C4. Never inline semantic values; constants live in their dedicated
   modules.
-- C5. New modules live in domain folders. No one-file folders.
+- C5. New modules live in domain folders.
 - C6. Test assertions must be able to fail: assert fetched values or
-  user-visible outcomes, never element existence or child count.
+  user-visible outcomes, never element existence or child count. Gate: the
+  quality ratchet.
 - C7. The lint ratchet baseline shrinks or holds, never grows. Raising a
   number by hand needs a reason in the commit message.
 

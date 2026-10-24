@@ -12,15 +12,11 @@ import { getSession, hasSession, dropAllSessions } from '../../services/sessions
 import { useNotificationStore } from '../notifications';
 import { useDeleteSelectionStore, eventSelectionKey } from '../deleteSelection';
 
-// Backend detection has its own file (services/__tests__/backend-probe.test.ts).
-// Unmocked, its fire-and-forget probe fails against these stubbed clients,
-// answers 'legacy', and evicts the session this suite is asserting on.
-vi.mock('../../services/backend-probe', () => ({
-  probeBackendKind: vi.fn(async () => 'zmapi-v3'),
-}));
-
+// The real backend probe runs against these stubbed clients. Their `get`
+// resolves, so the v3 health check passes and the probe agrees with the
+// default backend instead of evicting the session this suite asserts on.
 vi.mock('../../api/store-gates', () => ({
-  createStoreApiClient: vi.fn(() => ({ mock: true })),
+  createStoreApiClient: vi.fn(() => ({ mock: true, get: vi.fn(async () => ({ data: {} })) })),
   resetAuthGates: vi.fn(),
 }));
 

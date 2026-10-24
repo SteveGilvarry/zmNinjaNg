@@ -2,6 +2,7 @@ import { useLogStore } from '../stores/logs';
 import { logger, log, LogLevel } from '../lib/logger';
 import { useCurrentProfile, useProfileById } from '../hooks/useCurrentProfile';
 import { useProfileScope } from '../hooks/useProfileScope';
+import { useProfileStore } from '../stores/profile';
 import { useSettingsStore } from '../stores/settings';
 import { ProfilePicker } from '../components/profile-picker';
 import type { ProfileId } from '../api/types';
@@ -16,7 +17,7 @@ import { Platform } from '../lib/platform';
 import { getLogFile } from '../lib/log-file';
 import { LOG_FILE_MAX_ENTRIES } from '../lib/log-file/types';
 import { useToast } from '../hooks/use-toast';
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useRef, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import {
@@ -32,6 +33,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { Checkbox } from '../components/ui/checkbox';
 import { Label } from '../components/ui/label';
+import { MoreBelowCue } from '../components/ui/more-below-cue';
 import type { LogEntry } from '../stores/logs';
 import { getZMLogs, getZMLogLevel, getUniqueZMComponents } from '../api/logs';
 import { getSession } from '../services/sessions';
@@ -84,20 +86,28 @@ export default function Logs() {
     const clearLogs = useLogStore((state) => state.clearLogs);
     const { toast } = useToast();
     const { t } = useTranslation();
+    const entriesRef = useRef<HTMLDivElement>(null);
     const isNative = Platform.isNative;
     const logFile = getLogFile();
     const showShareFile = logFile.capabilities.share;      // Capacitor only
-    const { currentProfile: singleProfile, settings: singleSettings } = useCurrentProfile();
+    const { currentProfile: singleProfile, settings: selectionSettings } = useCurrentProfile();
+    const currentProfileId = useProfileStore((state) => state.currentProfileId);
     const scope = useProfileScope();
     const isAllMode = scope?.mode === 'all';
     const [pickedProfileId, setPickedProfileId] = useState<ProfileId | undefined>(undefined);
     const defaultPickedId = isAllMode ? (pickedProfileId ?? scope.profiles[0]?.id) : undefined;
-    const { profile: allModeProfile, settings: allModeSettings } = useProfileById(defaultPickedId);
-    // Single mode: the page's own current profile/settings, byte-identical to
-    // before. All mode: the picked profile (defaults to the first in scope).
+    const { profile: allModeProfile } = useProfileById(defaultPickedId);
+    // Single mode: the page's own current profile, byte-identical to before.
+    // All mode: the picked profile, used only for fetching that server's own
+    // ZM logs - unrelated to the picker. Timestamps always format with
+    // `selectionSettings` (the aggregate's own bucket in a group), since
+    // dateFormat/timeFormat are selection-scoped, not the picked member's
+    // (refs #536).
     const currentProfile = isAllMode ? allModeProfile : singleProfile;
-    const settings = isAllMode ? allModeSettings : singleSettings;
-    const { logLevel, componentLogLevels } = settings;
+    // Log level and component overrides are selection-scoped: they read and
+    // write the current selection's bucket (the aggregate's own bucket in All
+    // mode), never the picked member's (refs #536).
+    const { logLevel, componentLogLevels } = selectionSettings;
     const updateProfileSettings = useSettingsStore((state) => state.updateProfileSettings);
     const [selectedComponentsZmng, setSelectedComponentsZmng] = useState<string[]>([]);
     const [selectedComponentsServer, setSelectedComponentsServer] = useState<string[]>([]);
@@ -139,8 +149,12 @@ export default function Logs() {
     const handleLevelChange = (value: string) => {
         const level = parseInt(value, 10) as LogLevel;
         logger.setLevel(level);
-        if (currentProfile?.id) {
-            updateProfileSettings(currentProfile.id, { logLevel: level });
+        if (currentProfileId) {
+            // Changing the level clears per-component overrides, as the Log
+            // level row in Settings > General does, so a component pinned to
+            // a stale level doesn't silently outlive the level that pin was
+            // relative to (refs #536).
+            updateProfileSettings(currentProfileId, { logLevel: level, componentLogLevels: {} });
         }
         toast({
             title: t('common.success'),
@@ -230,7 +244,7 @@ export default function Logs() {
         return zmLogs.map((zmLog) => ({
             id: zmLog.Id.toString(),
             rawTimestamp: parseFloat(zmLog.TimeKey) * 1000,
-            timestamp: formatAppDateTime(new Date(parseFloat(zmLog.TimeKey) * 1000), settings),
+            timestamp: formatAppDateTime(new Date(parseFloat(zmLog.TimeKey) * 1000), selectionSettings),
             level: getZMLogLevel(zmLog.Level),
             // ZoneMinder's own logs carry the ffmpeg command line, camera
             // credential and all. They are displayed, saved, and shared through
@@ -575,7 +589,7 @@ export default function Logs() {
                         <CardTitle className="text-base">{t('logs.log_entries', { count: filteredLogs.length })}</CardTitle>
                     </div>
                 </CardHeader>
-                <CardContent className="p-0 flex-1 overflow-y-auto font-mono text-xs sm:text-sm">
+                <CardContent ref={entriesRef} className="p-0 flex-1 overflow-y-auto font-mono text-xs sm:text-sm">
                     {isLoadingZmLogs ? (
                         <div className="flex flex-col items-center justify-center h-full text-muted-foreground p-8">
                             <ScrollText className="h-12 w-12 mb-4 opacity-20 animate-pulse" />
@@ -598,7 +612,7 @@ export default function Logs() {
                                         </div>
                                         <div className="min-w-0 flex-1 space-y-2">
                                             <div className="flex items-center gap-2 text-muted-foreground text-[10px] sm:text-xs">
-                                                <span>{log.rawTimestamp ? formatAppDateTime(new Date(log.rawTimestamp), settings) : log.timestamp}</span>
+                                                <span>{log.rawTimestamp ? formatAppDateTime(new Date(log.rawTimestamp), selectionSettings) : log.timestamp}</span>
                                                 {(() => {
                                                     const component = log.context?.component;
                                                     if (component && typeof component === 'string') {
@@ -639,6 +653,7 @@ export default function Logs() {
                     )}
                 </CardContent>
             </Card>
+            <MoreBelowCue targetRef={entriesRef} />
         </PageContainer>
     );
 }

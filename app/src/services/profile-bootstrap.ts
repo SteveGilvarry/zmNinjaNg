@@ -7,7 +7,7 @@
 
 import type { Profile } from '../api/types';
 import { getServerTimeZone } from '../api/time';
-import { fetchGo2RTCPath, fetchZmsPath } from '../api/auth';
+import { fetchGo2RTCPath, fetchZmsPath, getVersion } from '../api/auth';
 import { getSession } from './sessions';
 import { log, LogLevel } from '../lib/logger';
 
@@ -29,6 +29,20 @@ export async function bootstrapAuth(
     // Mark as authenticated so API client doesn't try to re-login
     const { useAuthStore } = await import('../stores/auth');
     useAuthStore.getState().setTokens(profile.id, {});
+    // Login is where the server version normally arrives, and this path never
+    // logs in. Without it every version-gated branch (the frames=1 snapshot
+    // shape for on-demand monitors, run-state detection, the Server page)
+    // took its legacy arm on public servers (refs #461). setTokens with no
+    // tokens keeps the no-auth state and merges the version in.
+    try {
+      const { version, apiversion } = await getVersion(getSession(profile.id).client);
+      useAuthStore.getState().setTokens(profile.id, { version, apiversion });
+      log.profileService('Server version fetched for public server', LogLevel.INFO, { version });
+    } catch (versionError) {
+      log.profileService('Failed to fetch server version for public server', LogLevel.WARN, {
+        error: versionError,
+      });
+    }
     return;
   }
 
@@ -170,7 +184,7 @@ export async function bootstrapGo2RTCPath(
 export async function bootstrapMultiPortStreaming(
   profile: Profile,
   context: BootstrapContext
-): Promise<void> {
+): Promise<number | null> {
   try {
     log.profileService('Fetching server configuration for multi-port streaming', LogLevel.INFO);
     const { fetchMinStreamingPort } = await import('../api/server');
@@ -178,7 +192,7 @@ export async function bootstrapMultiPortStreaming(
 
     if (minPort === null) {
       log.profileService('Multi-port streaming not configured on server', LogLevel.DEBUG);
-      return;
+      return null;
     }
 
     // Multi-port is published by the server; the per-profile
@@ -203,28 +217,84 @@ export async function bootstrapMultiPortStreaming(
       await context.updateProfile(profile.id, { minStreamingPort: minPort });
     }
 
-    // For NEW profiles (no existing settings), default to streaming mode
-    // For existing profiles, respect user's current settings
-    try {
-      const hasExistingSettings = settingsStore.profileSettings[profile.id] !== undefined;
-
-      if (!hasExistingSettings) {
-        log.profileService('New profile with multi-port: defaulting to streaming mode', LogLevel.INFO);
-        settingsStore.updateProfileSettings(profile.id, { viewMode: 'streaming' });
-      } else {
-        log.profileService('Existing profile: preserving current viewMode setting', LogLevel.DEBUG);
-      }
-    } catch (settingsError) {
-      log.profileService('Failed to configure view mode', LogLevel.WARN, {
-        error: settingsError,
-      });
-    }
+    return minPort;
   } catch (configError) {
     log.profileService(
       'Failed to fetch MIN_STREAMING_PORT - multi-port may be unavailable',
       LogLevel.WARN,
       { error: configError }
     );
+    return null;
+  }
+}
+
+/**
+ * Pick the Streaming Mode a new profile starts in.
+ *
+ * Decided only while the profile's viewModeChosen flag is unset. Neither the
+ * bucket nor viewMode itself is the signal: lastRoute, theme, or the
+ * self-signed certificate flag can land in the bucket before the first
+ * bootstrap ever runs, and every write copies DEFAULT_SETTINGS.viewMode in
+ * with it. An earlier version gated on the bucket and so never fired for the
+ * first profile or for self-signed ones. Once chosen, the mode belongs to the
+ * user, whether they set it or an earlier bootstrap did.
+ *
+ * When the monitor count cannot be fetched and multi-port is off there is
+ * nothing to decide from, so nothing is written: the merge default applies
+ * for now and the next bootstrap tries again. The recommendation itself
+ * lives in lib/monitor/view-mode-recommendation.ts, which Settings also shows
+ * as a hint.
+ *
+ * @param minStreamingPort The multi-port base bootstrapMultiPortStreaming just
+ *   fetched, since the passed profile still carries the pre-update value.
+ */
+export async function bootstrapViewMode(
+  profile: Profile,
+  minStreamingPort: number | null,
+): Promise<void> {
+  try {
+    const { useSettingsStore } = await import('../stores/settings');
+    const settingsStore = useSettingsStore.getState();
+    const bucket = settingsStore.profileSettings[profile.id];
+
+    if (bucket?.viewModeChosen) {
+      log.profileService('Existing profile: preserving current viewMode setting', LogLevel.DEBUG);
+      return;
+    }
+
+    let monitorCount: number | null = null;
+    try {
+      const { getMonitors } = await import('../api/monitors');
+      const { monitors } = await getMonitors(getSession(profile.id).client, profile.id);
+      monitorCount = monitors.length;
+    } catch (monitorError) {
+      log.profileService('Failed to count monitors for Streaming Mode default', LogLevel.WARN, {
+        error: monitorError,
+      });
+    }
+
+    const { resolveMinStreamingPort } = await import('../lib/monitor/multiport');
+    const effectivePort = resolveMinStreamingPort(minStreamingPort, bucket?.forceDisableMultiPort);
+
+    if (monitorCount === null && effectivePort === undefined) {
+      log.profileService('Streaming Mode left undecided until the monitor count is known', LogLevel.INFO);
+      return;
+    }
+
+    const { recommendViewMode } = await import('../lib/monitor/view-mode-recommendation');
+    const { mode, reason } = recommendViewMode(monitorCount, effectivePort);
+
+    log.profileService('New profile: choosing Streaming Mode', LogLevel.INFO, {
+      mode,
+      reason,
+      monitorCount,
+      minStreamingPort: effectivePort ?? null,
+    });
+    settingsStore.updateProfileSettings(profile.id, { viewMode: mode, viewModeChosen: true });
+  } catch (settingsError) {
+    log.profileService('Failed to configure view mode', LogLevel.WARN, {
+      error: settingsError,
+    });
   }
 }
 
@@ -338,5 +408,6 @@ export async function performBootstrap(
   await bootstrapTimezone(profile, context);
   await bootstrapZmsPath(profile, context);
   await bootstrapGo2RTCPath(profile, context);
-  await bootstrapMultiPortStreaming(profile, context);
+  const minStreamingPort = await bootstrapMultiPortStreaming(profile, context);
+  await bootstrapViewMode(profile, minStreamingPort);
 }

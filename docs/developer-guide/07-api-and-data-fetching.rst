@@ -17,7 +17,7 @@ ZoneMinder API
 
 Base URL: ``https://your-server.com/zm/api/<endpoint>``
 
-Endpoint Reference
+Endpoint reference
 ~~~~~~~~~~~~~~~~~~
 
 Every endpoint zmNinjaNg calls, and the module that owns the call. Reach for
@@ -45,6 +45,7 @@ GET     ``/servers.json``                                           List ZoneMin
 GET     ``/host/daemonCheck.json``                                  Check if ZoneMinder daemon is running                                     ``server.ts``
 GET     ``/host/getLoad.json``                                      Server CPU load                                                           ``server.ts``
 GET     ``/host/getDiskPercent.json``                               Disk usage percentage                                                     ``server.ts``
+GET     ``/server_stats/index/TimeStamp >=:<ts>.json``              Server_Stats rows newer than a server-local timestamp (Server page)       ``server.ts``
 GET     ``/host/getTimeZone.json``                                  Server timezone                                                           ``time.ts``
 GET     ``/configs.json``                                           All ZoneMinder config entries                                             ``server.ts``
 GET     ``/configs/viewByName/<key>.json``                          Single config value (ZM_PATH_ZMS, ZM_GO2RTC_PATH, ZM_MIN_STREAMING_PORT)  ``auth.ts``, ``server.ts``
@@ -75,12 +76,13 @@ logs and maps ``HttpError`` to a friendlier message):
 
 .. code:: tsx
 
-   import { getApiClient } from './client';
+   import type { ApiClient } from './client';
    import { LoginResponseSchema, type LoginResponse } from './types';
 
-   export async function login(credentials: LoginCredentials): Promise<LoginResponse> {
-     const client = getApiClient();
-
+   export async function login(
+     client: ApiClient,
+     credentials: LoginCredentials,
+   ): Promise<LoginResponse> {
      // ZoneMinder expects form-encoded data for login
      const formData = new URLSearchParams();
      formData.append('user', credentials.user);
@@ -101,9 +103,11 @@ hand-built form body.
 The returned ``LoginResponse`` carries ``access_token``,
 ``access_token_expires`` (seconds), ``refresh_token``, and
 ``refresh_token_expires``. The auth store converts the *_expires* fields to
-absolute ms-epoch deadlines before persisting. All HTTP goes through
-``getApiClient()`` from ``api/client.ts`` (CapacitorHttp on native, fetch on
-web and Electron), never raw ``fetch()``.
+absolute ms-epoch deadlines before persisting. Every API function takes the
+``ApiClient`` it should use as its first argument; callers get one from
+``getSession(profileId).client`` (``services/sessions.ts``). The client itself
+comes from ``api/client.ts`` (CapacitorHttp on native, fetch on web and
+Electron), and nothing calls raw ``fetch()``.
 
 Only the refresh token is persisted, and never in plain localStorage. The
 custom persist adapter in ``stores/auth.ts`` strips ``refreshToken`` out of the
@@ -123,17 +127,17 @@ under ``STORAGE_KEYS.authRefreshToken``:
 
 If secure storage is unavailable (no Web Crypto), the token is dropped rather
 than written in plaintext, and the user re-authenticates. The access token is
-never persisted at all, which has consequences on cold start (see the freshness
-gate below).
+never persisted at all, so on cold start the app has no usable token until
+login or refresh completes (see the freshness gate below).
 
-Auth Gates
+Auth gates
 ^^^^^^^^^^
 
 ``createApiClient`` (``src/api/client.ts``) needs the access token and the
 profile's request timeout, and both live in zustand stores. It cannot import
 them. ``stores/auth.ts`` imports ``api/auth.ts`` for the login and refresh
-calls, and ``api/auth.ts`` imports ``api/client.ts`` for ``getApiClient()``,
-so an import from the client back to the store closes the loop:
+calls, and ``api/auth.ts`` imports ``api/client.ts`` for the ``ApiClient``
+type, so an import from the client back to the store closes the loop:
 ``api/client.ts`` -> ``stores/auth.ts`` -> ``api/auth.ts`` ->
 ``api/client.ts``.
 
@@ -142,22 +146,26 @@ interfaces: ``AuthGate`` (``getAccessToken``, ``getAccessTokenExpires``,
 ``isAuthenticated``, ``getFreshAccessToken``, ``proactiveLogin``,
 ``recoverFromAuthFailure``) and ``SettingsGate``
 (``getApiTimeoutSeconds``). ``api/store-gates.ts`` is the one module that
-imports both the stores and the client; it assembles ``storeGates`` from
-``getState()`` calls and exports ``createStoreApiClient(baseURL, reLogin?,
-profileId?)``, which every production call site uses. Tests inject plain
+imports both the stores and the client; ``makeProfileGates(profileId)``
+assembles them from ``getState()`` calls, and
+``createStoreApiClient(baseURL, reLogin, profileId)`` is the only caller of
+``createApiClient``. ``services/sessions.ts`` is in turn the only caller of
+that, so a client is always reached through ``getSession(profileId)``. Tests inject plain
 object literals with the same method names, so no test mocks zustand to
 exercise the client.
 
-Single-flight state sits behind the gates rather than in the client. The
+Single-flight state (one shared in-progress promise that concurrent callers
+await instead of starting their own call) sits behind the gates rather than in
+the client. The
 pending ``login``, ``getFreshAccessToken``, ``refreshAccessToken``,
 ``proactiveLogin``, and ``recoverFromAuthFailure`` promises are module-level
-variables in ``stores/auth.ts``, and ``resetAuthGates()`` clears all five.
-``createStoreApiClient`` registers that function through
-``registerApiClientResetHook``, and ``resetApiClient()`` runs every
-registered hook, so a profile switch cannot leave the new profile attached
-to a login, refresh, or recovery started for the old one.
+variables in ``stores/auth.ts``, keyed by profile, and
+``resetAuthGates(profileId)`` clears that profile's five.
+``dropSession(profileId)`` calls it while evicting the cached session, so a
+rebuilt session cannot inherit a login, refresh, or recovery started for the
+session it replaced; ``dropAllSessions()`` does the same for every profile.
 
-The same DI-gate shape (module defines a narrow gate interface and a
+The same dependency-injection gate shape (module defines a narrow gate interface and a
 setter, a store assembles the real implementation from ``getState()`` and
 registers it once at load time) is used wherever a low-level module would
 otherwise need a static import of a zustand store that itself depends on
@@ -167,7 +175,7 @@ their profile/settings reads this way, and
 ``services/pushNotifications.ts`` (:doc:`12-shared-services-and-components`)
 takes its notifications/profile/auth reads this way. Refs #217.
 
-Proactive Authentication
+Proactive authentication
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 Profiles rehydrate from localStorage at startup, but login takes a
@@ -230,14 +238,14 @@ a second one. When refresh and reLogin both fail it logs out once and
 resolves false; it never rejects. ``hasRetried`` ensures each request
 attempts auth only once.
 
-Access Token Freshness Gate
+Access token freshness gate
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The background refresher in ``hooks/useTokenRefresh.ts`` keeps the
 stored access token current on a 60-second cadence. That is enough for
 calls routed through ``createApiClient``, which can intercept a 401
 and retry. It is not enough for URLs that the browser or native runtime
-loads directly: ZMS stream frames, event MP4s, event thumbnails, and
+loads directly: frames from ZMS (ZoneMinder's streaming server, ``nph-zms``), event MP4s, event thumbnails, and
 push-notification image backfills. Once a stale token is baked into a
 ``<img>`` or ``<video>`` ``src``, the request fires with no interceptor
 in front of it. A 401 there shows up as a broken image, not a retry.
@@ -300,18 +308,18 @@ in ``stores/auth.ts`` holds a module-level ``pendingFreshToken``
 promise, so a montage view with twelve tiles plus an open hover preview
 issues one ``/host/login.json`` refresh, not thirteen.
 
-``getFreshAccessToken`` returns ``null`` early when the API client is not
-yet initialized, checked via ``isApiClientInitialized()`` from
-``api/client-ready.ts``. The access token is never persisted (only the
+``getFreshAccessToken`` returns ``null`` early when the profile has no built
+session yet, checked via ``hasActiveSession(profileId)`` from
+``services/session-flags.ts``. The access token is never persisted (only the
 refresh token is, see the persist adapter above), so on cold start a
 token-bearing component mounts with ``requiresAuth`` true and no token and
-calls this immediately, before profile bootstrap has created the client.
-Without the gate that refresh throws ``API client not initialized``, logs an
-error, and forces a logout, all pointless because ``clearStaleState``
-re-authenticates from stored credentials regardless. ``client-ready.ts``
-holds the flag in a module with no imports so ``stores/auth.ts`` can read it
-without an ``auth`` <-> ``api/client`` load cycle; ``setApiClient`` and
-``resetApiClient`` keep it in sync.
+calls this immediately, before profile bootstrap has built the session.
+Without the gate that refresh throws, logs an error, and forces a logout, all
+pointless because ``clearStaleState`` re-authenticates from stored credentials
+regardless. ``session-flags.ts`` holds the set in a leaf module with no
+imports, so ``stores/auth.ts`` can read it synchronously without an ``auth``
+<-> ``services/sessions.ts`` load cycle; ``getSession`` and ``dropSession``
+keep it in sync.
 
 Callsites render a ``VideoOff`` placeholder while ``isFresh`` is
 ``false`` rather than building a URL with a stale or empty token:
@@ -347,12 +355,12 @@ the cases where it is hit anyway (return from sleep, cold start with a
 near-expired persisted token, a refresh that failed and is being
 retried).
 
-Connection Keys (connkey)
+Connection keys (connkey)
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Streaming URLs use connection keys in addition to tokens. A connkey names one
 live ZMS stream so the client can later command that stream (pause, seek,
-quit) instead of just consuming its bytes.
+quit) as well as read its bytes.
 
 **Generation** (``src/stores/monitors.ts``):
 
@@ -405,7 +413,7 @@ Why stream URLs carry a cache buster, a port, and a mode
 Cache busting (``_t``)
 ^^^^^^^^^^^^^^^^^^^^^^
 
-Browsers cache image URLs aggressively. In ``mode=single`` (snapshot)
+Browsers cache image URLs aggressively. In snapshot mode
 or after a stream reconnects, the same URL would yield a stale frame.
 ``src/lib/zm/url-builder.ts`` appends a ``_t=<timestamp>`` cache buster:
 
@@ -427,14 +435,37 @@ Streaming vs snapshot
 
 - **Streaming** (``mode=jpeg``), long-lived MJPEG connection. Low
   latency, high bandwidth, holds an HTTP slot.
-- **Snapshot** (``mode=single``), single JPEG fetched every
-  ``snapshotRefreshInterval`` seconds. Lower resource use, lower
-  frame rate.
+- **Snapshot**, single JPEG fetched every ``snapshotRefreshInterval``
+  seconds. Lower resource use, lower frame rate.
+
+Snapshot has two request shapes, picked per monitor. ``zms`` serves
+``mode=single`` straight out of shared memory and never calls
+``setLastViewed()``, so ``zmc`` sees no viewer. A monitor whose ``Decoding``
+is anything but ``Always`` then stops decoding ten seconds after the last
+real viewer, and every later snapshot returns the same frozen frame.
+``mode=jpeg&frames=1`` runs one pass of the streaming loop instead, which
+marks the monitor as viewed and keeps ``zmc`` decoding.
+
+``useMonitorStream`` therefore sends ``mode=jpeg&frames=1`` only when the
+monitor reports a ``Decoding`` other than ``ZM_DECODING_ALWAYS``, and
+``mode=single`` otherwise: a monitor on ``Always`` never stops decoding and
+does not need a stream, and a server that reports no ``Decoding`` at all is
+older than the field. ``frames=`` arrived later than ``Decoding`` did, and ``zms`` logs unknown parameters and keeps
+streaming, so a ``frames=1`` request to a server without it would leave an
+unbounded MJPEG connection open on every poll. The version check against
+``ZMS_FRAMES_PARAM_MIN_VERSION`` closes the gap for the 1.37 development
+builds that have ``Decoding`` but not ``frames=``.
+
+Snapshot requests carry no ``connkey``. A connection key names a live
+stream so the client can command it later, and nothing ever commands a
+snapshot: ``useStreamLifecycle`` sends ``CMD_QUIT`` for streaming
+connections only. Passing one to a ``frames=1`` jpeg request would also
+make ``zms`` create a command socket and lock file per poll.
 
 In snapshot mode, ``useMonitorStream`` exposes ``imageSrc`` for the
 ``<img>`` to bind to on every platform; this equals ``streamUrl``, so
-the WebView or browser loads each ``mode=single`` URL directly as the
-cache buster changes.
+the WebView or browser loads each snapshot URL directly as the cache
+buster changes.
 
 Per-platform transport
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -458,7 +489,7 @@ How this app uses React Query
 Server state is managed with ``@tanstack/react-query``. :doc:`02-react-fundamentals`
 teaches the model (a query is a keyed cache entry plus a fetch function; a
 mutation writes and then invalidates keys). This section covers only what is
-specific to zmNinjaNg, and none of it is guessable from the TanStack docs.
+specific to zmNinjaNg.
 
 Query keys come from a factory
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -496,7 +527,7 @@ shares a prefix with the leaf key, the leaf never refetches, and the list keeps
 showing a deleted event until the next poll.
 
 The new-events badge uses three keys off the same domain at three prefix widths,
-so a caller can invalidate at exactly the scope it needs:
+so a caller can invalidate at the scope it needs:
 
 .. code:: tsx
 
@@ -549,8 +580,8 @@ globally to ``DEFAULT_QUERY_STALE_TIME_MS`` = 15000 ms:
 
 Fifteen seconds is chosen to sit just under the shortest bandwidth-mode poll
 (``monitorStatusInterval``, 20 s in Normal). Any longer and a monitor-status
-refetch would land inside the fresh window and be skipped, which is exactly the
-periodic refresh the user asked for. Any shorter and a query mounting right
+refetch would land inside the fresh window and be skipped, and that skipped
+refetch is the periodic refresh the user asked for. Any shorter and a query mounting right
 after a network blip re-fetches, fails, and paints an error wall over data that
 is fine.
 
@@ -623,8 +654,8 @@ with ``resolveQueryError(err, t)`` (``lib/query/query-error.ts``), which folds a
 401 into the localized auth prompt and everything else into a translated
 fallback (the Query UI states contract). Never render ``error.message`` directly.
 
-A request that never reached the server is resolved separately, and the test
-for it is structural: it carries no ``status``, because there was no response
+A request that never reached the server is resolved separately. Such a
+request carries no ``status``, because there was no response
 to take one from, while an HTTP error always has one. Do NOT match on the
 message. The four adapters word this failure four different ways, and one of
 them omits the address entirely:
@@ -645,9 +676,7 @@ them omits the address entirely:
 
 The leading slash in the Android form is ``InetSocketAddress.toString()``,
 which prints ``hostname/literal-address``; a raw IP has no hostname, so the
-hostname half comes out empty. That artifact used to reach users verbatim
-through ``assistant.error_generic`` ("Ninjii error: {{error}}"), untranslated
-in all five locales (refs #312).
+hostname half comes out empty (refs #312).
 
 The address therefore comes from the REQUEST, not the message. ``lib/http.ts``
 stamps ``HttpError.host`` with ``new URL(fullUrl).host`` in its catch, the one
@@ -658,7 +687,7 @@ variable is an address rather than English platform prose.
 
 Aborts are excluded: a cancelled request also has no ``status``, and a user
 cancelling must not be told the server is unreachable. Use ``isAbortError``
-here, not ``isTimeoutError`` -- the latter deliberately folds aborts into
+here, not ``isTimeoutError``: the latter deliberately folds aborts into
 timeouts for the assistant's retry logic, which is the opposite of what this
 branch needs.
 
@@ -666,8 +695,8 @@ Refetch intervals come from bandwidth settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Any query that polls reads its interval from ``useBandwidthSettings()``, never
-a literal (the Polling contract). The user's Normal/Low choice is the single lever that
-changes network usage across every screen:
+a literal (the Polling contract). The user's Normal/Low choice sets every polling
+interval, along with image scale, image quality, and stream frame rate:
 
 .. code:: tsx
 
@@ -711,7 +740,7 @@ and lets the refetch supply the truth.
 
 Run-state changes take seconds to settle on the server, so an optimistic write
 would show the wrong state for longer than the refetch takes. If you add a
-mutation where an optimistic write genuinely helps, it must snapshot and
+mutation where an optimistic write helps, it must snapshot and
 restore through factory keys, not inline arrays.
 
 Pagination without infinite queries
@@ -754,8 +783,8 @@ inputs exist. Without ``enabled``, a monitor-detail query fires with
 before a profile is even selected. Every profile-scoped query in this app
 carries ``enabled: !!currentProfile && isAuthenticated`` or equivalent.
 
-There is a v5 trap attached to this. For a *disabled* query, ``isLoading`` is
-``false``, not ``true``: React Query reports it as idle, not pending. Effects
+In React Query v5, a *disabled* query reports ``isLoading`` as ``false``, not
+``true``. Effects
 that self-heal or reset on ``!isLoading && !data`` will therefore fire against
 a query that never ran. Gate those on ``isSuccess`` instead.
 
@@ -962,7 +991,7 @@ CapacitorHttp ``connectTimeout``/``readTimeout`` (so the native socket gives up)
 and races the request against a JS timer (so the promise settles on time even
 though the underlying native request can't be cancelled).
 
-Bandwidth Mode Settings
+Bandwidth mode settings
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Most polling intervals are controlled by the user's **bandwidth mode**
@@ -998,7 +1027,7 @@ Property                         Normal  Low    Where used
 Two rows are indirect: ``snapshotRefreshInterval`` seeds the per-profile
 setting ``useMonitorStream`` actually reads, and ``eventPollerInterval`` is
 injected into the poller by ``stores/notifications.ts`` rather than read
-inside it, where it acts as the Low-mode floor under the user's own
+inside it, where it is the Low-mode floor under the user's own
 ``pollingInterval`` choice.
 
 **What does not use bandwidth settings:**
@@ -1039,7 +1068,7 @@ Timer rules
 - Guard the effect with the conditions that determine whether the timer should
   run at all, so you never start a no-op interval.
 
-HTTP Client Architecture
+HTTP client architecture
 ------------------------
 
 ``src/lib/http.ts`` is the single HTTP entry point across Web, iOS, Android,
@@ -1053,9 +1082,8 @@ and it reads ``lib/platform.ts`` to pick an adapter. Above it:
 
    src/api/
    ├── auth.ts               # login(), refreshAccessToken(), getVersion()
-   ├── client.ts             # createApiClient(), getApiClient()
-   ├── client-ready.ts       # isApiClientInitialized() (no imports, breaks a cycle)
-   ├── store-gates.ts        # createStoreApiClient(), storeGates
+   ├── client.ts             # createApiClient()
+   ├── store-gates.ts        # createStoreApiClient(), makeProfileGates()
    ├── developer-notices.ts  # Developer notice feed
    ├── events.ts             # getEvents(), getEvent(), deleteEvent(), URL helpers
    ├── groups.ts             # getGroups()
@@ -1132,7 +1160,7 @@ argument.
 every three seconds per tile. A suppressed call still logs genuine failures via
 the caller.
 
-Request/Response Correlation
+Request/response correlation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Every HTTP request is assigned a monotonically increasing correlation ID, and
@@ -1170,7 +1198,7 @@ Bypasses CORS, uses the native networking stack, handles TLS natively, and
 supports self-signed certificates via the ``SSLTrust`` Capacitor plugin (see
 ``lib/security/ssl-trust.ts``).
 
-Proxy Support (Development)
+Proxy support (development)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 In development on web only, requests route through a local proxy to bypass
@@ -1212,9 +1240,9 @@ Type               Description           Use Case
    const response = await httpGet<string>(url, { responseType: 'base64' });
 
 On mobile, never convert to a Blob (the Native contract). A large MP4 held as a Blob in the
-WebView heap will OOM the app.
+WebView heap runs the app out of memory.
 
-Error Handling
+Error handling
 ~~~~~~~~~~~~~~
 
 The HTTP client throws ``HttpError`` (``lib/http/types.ts``, re-exported from
@@ -1260,21 +1288,21 @@ means the server build predates tags rather than a real error:
 Schema drift tolerance
 ----------------------
 
-ZoneMinder changes what it sends between releases, and the Zod schemas in
-``api/types.ts`` are the only thing between that and a blank screen. The policy,
-enforced by tests in ``api/__tests__/types.test.ts`` and by the data-integrity
-playbook (``agents/project/data-integrity.md``): a response must never fail because of a field.
+ZoneMinder changes what it sends between releases, and the API layer validates
+responses against the Zod schemas in ``api/types.ts``. ``validateApiResponse`` throws when a
+schema rejects the data, so a single mismatched field fails the whole request.
+A response must never fail because of a field. Tests in
+``api/__tests__/types.test.ts`` and the data-integrity playbook
+(``agents/project/data-integrity.md``) enforce that rule.
 
-There are two distinct hazards, and only one is about *new* fields.
-
-A field ZoneMinder adds that we do not declare is already harmless, because Zod
-strips unknown keys. The danger is the reverse: a field we *do* declare whose
-type drifts. In ZM 1.38.3 ``V4LMultiBuffer`` began arriving as boolean ``false``
+The danger is a field we *do* declare whose type drifts. A field ZoneMinder
+adds that we do not declare is harmless, because Zod strips unknown keys. In
+ZM 1.38.3 ``V4LMultiBuffer`` began arriving as boolean ``false``
 where ``MonitorSchema`` said ``z.string()``, and one field the app never reads
 took every camera off the screen (#247).
 
 Two helpers in ``lib/zm/schema-tolerance.ts`` handle it, and every schema in
-``api/`` uses them rather than re-deriving the behavior:
+``api/`` uses them:
 
 - ``withFieldCatch(shape, identity)`` wraps every field except the named
   identity fields in ``.catch(fallback)``, where the fallback is read off the
@@ -1294,7 +1322,7 @@ known values are kept as plain arrays (``KNOWN_MONITOR_FUNCTIONS``) for pickers,
 not as the parse contract. Reads are tolerant; writes stay strict, since we
 choose the values we send.
 
-API Modules
+API modules
 -----------
 
 The ``api/*.ts`` functions are thin: build a URL, call the client, validate
@@ -1415,13 +1443,13 @@ The caller decides HLS, not the helper. ``EventDetail.tsx`` inspects the event's
 When ``hls`` is true the builder emits ``view_event_hls`` for the m3u8 manifest;
 otherwise ``mode=mp4``.
 
-Monitor Exclusion
+Monitor exclusion
 ~~~~~~~~~~~~~~~~~
 
 Each profile can hide monitors. The hidden IDs live in
 ``excludedMonitorIds`` on the profile's settings, and the exclusion is
-applied at the API boundary so hidden monitors never enter the rest of the
-app.
+applied at the API boundary so hidden monitors stay out of every screen that
+does not explicitly ask for them.
 
 ``getMonitors`` drops excluded monitors by default. Callers that need the full
 list, such as the Settings UI that restores monitors, pass ``includeExcluded``:
@@ -1561,8 +1589,8 @@ Account Permissions API (``api/users.ts``)
 ZoneMinder has no endpoint for "what may the current user do". The permission
 columns live on the Users row, and ``UsersController`` gates ``/users.json`` on
 ``System() != 'None'``, so an account can read its own permissions only when it
-already has some system access. ``fetchAccountPermissions`` works with that
-shape rather than around it:
+already has some system access. ``fetchAccountPermissions`` handles that
+restriction:
 
 .. code:: tsx
 
@@ -1574,8 +1602,8 @@ shape rather than around it:
 Three results, each meaning something different:
 
 - The account's columns, when the list came back and contained its row.
-- ``SYSTEM_NONE_PERMISSIONS`` when the server answered 401. That refusal is
-  itself an answer: it proves ``System`` is ``'None'``, and leaves every other
+- ``SYSTEM_NONE_PERMISSIONS`` when the server answered 401. A 401 proves
+  ``System`` is ``'None'``, and leaves every other
   column unknown.
 - ``undefined`` when the list came back without a matching row, which happens
   if ZoneMinder maps the token to a name the profile does not store. Gating a
@@ -1598,7 +1626,7 @@ than reading a column, and every verdict has three values:
    canViewStream(permissions); // 'allowed' | 'denied' | 'unknown'
 
 Only ``denied`` may hide or grey a control. ``unknown`` has to leave the
-surface exactly as it was, because ``System='None'`` with ``Monitors='Edit'``
+surface unchanged, because ``System='None'`` with ``Monitors='Edit'``
 is a legal ZoneMinder account: guessing there takes a feature away from someone
 who has it. ``usePermissions(profileId)`` wraps the fetch with
 ``queryKeys.accountPermissions(profileId)`` and an infinite ``staleTime``. It
@@ -1663,7 +1691,7 @@ favorites ``Id IN:`` filter in one query, so:
   ``Events.tsx`` filters the (fully fetched) favorite set by tag client-side
   instead, which is accurate because the whole favorite set is in hand.
 
-Adjacent Event Navigation
+Adjacent event navigation
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``getAdjacentEvent`` (``src/api/events.ts``) fetches a single event adjacent to
@@ -1692,19 +1720,23 @@ Continuous playback (#250) reuses this same path. The event player calls
 ``onEnded`` when a video finishes (video.js ``ended`` for MP4/HLS, or the
 ``progress / duration >= 0.99`` end signal already tracked by the ZMS player).
 ``EventDetail`` responds by calling ``goToNextEvent`` when the
-``eventContinuousPlay`` profile setting is on. That is why ``goToNextEvent`` now
-resolves ``Promise<boolean>``: the auto-advance needs to know whether a next
+``eventContinuousPlay`` profile setting is on. ``goToNextEvent`` resolves
+``Promise<boolean>`` because the auto-advance needs to know whether a next
 event existed. On ``false`` (the filtered list is exhausted) it stops and shows
-a "no more videos" toast rather than looping. Advancing goes through the same
+a "no more videos" toast rather than looping. An event opened from the Nearby
+panel advances through the panel's events instead, from the
+``eventContextQueue`` list in its history state (Flow 25 in
+:doc:`call-flows`). Advancing goes through the same
 ``navigateToEvent(id, 'left')`` call as the next button, so the new event slides
 in from the right with no extra animation code. Speed carries across the run via
 the ``eventPlaybackRate`` setting, applied to both players (video.js
-``playbackRate`` for MP4, ``CMD_VARPLAY`` rate for ZMS).
+``playbackRate`` for MP4, ``CMD_VARPLAY`` rate for ZMS). Mute carries the same
+way through ``eventPlaybackMuted``, MP4 only, since ZMS has no audio (refs #463).
 
 Notifications API (``api/notifications.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Manages FCM push token registration through ZoneMinder's Notifications REST
+Manages FCM (Firebase Cloud Messaging) push token registration through ZoneMinder's Notifications REST
 API. Used in Direct ZM notification mode, where tokens are registered via REST
 instead of over the Event Server WebSocket.
 
@@ -1737,7 +1769,7 @@ Both writes go through ``client.postForm`` / ``client.putForm`` with
 ``Notification[Field]`` keys, the CakePHP form convention. Registrations are
 user-scoped: the server only returns the current user's tokens.
 
-Notification Delivery Services
+Notification delivery services
 ------------------------------
 
 Which service delivers an event to the user depends on notification mode and
@@ -1756,7 +1788,7 @@ Singleton via ``getNotificationService()``.
 
 - Exponential backoff with jitter: 2 s, 4 s, 8 s, 16 s, capped at 2 minutes
   (``baseReconnectDelay`` 2000, ``maxReconnectDelay`` 120000).
-- Jitter of ±25% prevents a thundering herd when many clients reconnect.
+- Jitter of ±25% stops many clients from reconnecting at the same moment.
 - Reconnection continues indefinitely until the user explicitly disconnects.
   An ``intentionalDisconnect`` flag distinguishes a user-initiated disconnect
   from a network failure; only the former stops reconnection.
@@ -1813,7 +1845,7 @@ store imports.
 - Poll interval comes from ``resolvePollIntervalMs`` in
   ``stores/notifications.ts``: the profile's own ``pollingInterval`` (the
   Notification settings dropdown) wins, and Low bandwidth mode floors it at
-  ``eventPollerInterval`` so the mode can never be made faster than itself.
+  ``eventPollerInterval``, so Low mode never polls faster than that value.
   A missing or nonsensical stored value falls back to the bandwidth default.
 - Scheduling is a recursive ``setTimeout``, not ``setInterval``, so an interval
   change (the user picking a new cadence, or switching to Low mode) takes effect
@@ -1841,7 +1873,7 @@ Like the API client, this service takes its store reads through a gate
 ``stores/notifications.ts`` at module load). See
 :doc:`12-shared-services-and-components`. Refs #217.
 
-End-to-end Flow: Viewing Monitors
+End-to-end flow: viewing monitors
 ---------------------------------
 
 1. ``pages/Monitors.tsx`` calls ``useQuery({ queryKey:
@@ -1864,15 +1896,16 @@ End-to-end Flow: Viewing Monitors
    URL through ``getStreamUrl``, and renders an ``<img>``.
 
 The stream URL never touches React Query. It is a plain string handed to the
-browser, which is the whole reason the freshness gate exists.
+browser, which is one reason the freshness gate exists.
 
-ZoneMinder Streaming Protocol
+ZoneMinder streaming protocol
 -----------------------------
 
 Video streams are served by a separate ZoneMinder daemon (ZMS). Tracking the
-stream lifecycle correctly avoids leaving zombie streams on the server.
+stream lifecycle correctly avoids leaving zombie streams on the server: ZMS
+processes that keep streaming after no client is watching.
 
-Stream Lifecycle
+Stream lifecycle
 ~~~~~~~~~~~~~~~~
 
 **1. Connection key generation**

@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '../ui/switch';
 import { Button } from '../ui/button';
-import { CollapsibleSection, SettingsCard, SettingsRow, RowLabel } from './SettingsLayout';
+import { CollapsibleSection, SettingsRow, RowLabel, SettingsSubCard } from './SettingsLayout';
 import { AssistantOllamaSection } from './AssistantOllamaSection';
 import { AssistantNativeSection } from './AssistantNativeSection';
 import { AssistantAdvancedSection } from './AssistantAdvancedSection';
@@ -74,7 +74,11 @@ export function AssistantSection({
   // Same undefined-while-probing/boolean-once-resolved shape as hasWebGPU
   // above, but for the native (llama.cpp bridge) backend: only meaningful on
   // a native platform, where the plugin actually exists.
-  const { supported: nativeSupported, reason: nativeUnsupportedReason } = useNativeLlmSupported();
+  const {
+    supported: nativeSupported,
+    reason: nativeUnsupportedReason,
+    minimumOs: nativeMinimumOs,
+  } = useNativeLlmSupported();
   // Same shape again, for the OS-hosted Apple Foundation Models backend
   // (iOS 26 Apple-Intelligence iPhones). Independent of the native
   // (llama.cpp) gate: a phone can have Apple Intelligence while failing the
@@ -278,7 +282,7 @@ export function AssistantSection({
 
   return (
     <CollapsibleSection id="assistant" label={t('settings.assistant.title')}>
-      <SettingsCard>
+      <SettingsSubCard name={currentProfile?.name ?? ''} testId="settings-server-subcard">
         <SettingsRow>
           <RowLabel label={t('settings.assistant.enable')} desc={t('settings.assistant.subtitle')} />
           {/* Decorative: the label in this row already names Ninjii. Sized to
@@ -366,13 +370,16 @@ export function AssistantSection({
             ) : Platform.isNative ? (
               <div className="px-4 py-3 space-y-1" data-testid="assistant-on-device-unavailable">
                 {/* Device-specific when the plugin gave a reason ('memory':
-                    the probe ran and THIS device failed the gate); the
-                    generic mobile note otherwise (probe still running,
-                    plugin missing, or probe rejected). */}
+                    this device failed the RAM gate; 'os': the system is older
+                    than the engine's build floor); the generic mobile note
+                    otherwise (probe still running, plugin missing, or probe
+                    rejected). */}
                 <p className="text-xs text-muted-foreground">
                   {nativeUnsupportedReason === 'memory'
                     ? t('settings.assistant.native_unsupported_memory')
-                    : t('settings.assistant.on_device_mobile_disabled')}
+                    : nativeUnsupportedReason === 'os'
+                      ? t('settings.assistant.native_unsupported_os', { version: nativeMinimumOs })
+                      : t('settings.assistant.on_device_mobile_disabled')}
                 </p>
               </div>
             ) : (
@@ -561,7 +568,7 @@ export function AssistantSection({
             <AssistantAdvancedSection settings={settings} update={update} />
           </>
         )}
-      </SettingsCard>
+      </SettingsSubCard>
     </CollapsibleSection>
   );
 }

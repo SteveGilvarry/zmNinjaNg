@@ -6,7 +6,7 @@
  * and to filter by monitor groups.
  */
 
-import type { MonitorData, GroupData } from '../../api/types';
+import type { MonitorData, GroupData, ProfileId } from '../../api/types';
 
 /**
  * Filter monitors to only show non-deleted ones.
@@ -151,4 +151,36 @@ export function buildGroupHierarchy(groups: GroupData[]): GroupHierarchyItem[] {
     .forEach((root) => addGroupWithChildren(root, 0));
 
   return result;
+}
+
+/**
+ * How many monitors each profile contributed, before any filter narrows the
+ * view. Both the Monitors page and the montage decide whether to show a
+ * profile's error strip from this: a profile whose tiles were all filtered
+ * away still "has data" and needs no strip.
+ */
+export function countMonitorsByProfile<T>(
+  scoped: Array<{ profileId: ProfileId; item: T }>,
+): Map<ProfileId, number> {
+  const counts = new Map<ProfileId, number>();
+  for (const s of scoped) counts.set(s.profileId, (counts.get(s.profileId) ?? 0) + 1);
+  return counts;
+}
+
+/**
+ * Order a monitor list by ZoneMinder's Sequence, the order the user set on
+ * the server's console. The API does not promise to return monitors in it,
+ * so this sorts numerically. Monitors with no usable Sequence follow, in the
+ * order they arrived (sort is stable).
+ *
+ * Applied once at the API boundary, so every view of the list agrees. A
+ * montage layout the user has dragged into place still takes priority.
+ */
+export function sortMonitors(monitors: MonitorData[]): MonitorData[] {
+  // Sequence is coerced to a string, so a missing field arrives as "undefined".
+  const seq = (m: MonitorData) => {
+    const n = m.Monitor.Sequence == null || m.Monitor.Sequence === '' ? NaN : Number(m.Monitor.Sequence);
+    return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+  };
+  return [...monitors].sort((a, b) => seq(a) - seq(b));
 }

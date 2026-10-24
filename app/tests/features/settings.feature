@@ -17,11 +17,23 @@ Feature: Application Settings
     Then the theme selection should persist
 
   @all
+  Scenario: Streaming Mode says why it recommends a mode
+    When I navigate to the "Settings" page
+    Then the Streaming Mode row explains which mode it recommends
+
+  @all
   Scenario: Change language and verify visible text updates
     When I navigate to the "Settings" page
     Then I should see language selector
     When I change the language to a different option
     Then a visible menu item should change to the selected language
+
+  @all
+  Scenario: Chosen start screen decides where the app opens
+    When I navigate to the "Settings" page
+    And I set the start screen to "Timeline"
+    And I restart the app
+    Then the app should open on the "timeline" page
 
   @all
   Scenario: Notification toggle persists across navigation
@@ -52,30 +64,64 @@ Feature: Application Settings
     Then the bandwidth mode label should update
 
   @all
-  Scenario: Force-disable multiport toggle persists across navigation
+  Scenario: Settings lists its sections by topic
     When I navigate to the "Settings" page
-    And I expand the Advanced settings section
-    And I enable the force-disable multiport toggle
+    Then the settings sections should be General, Live Streaming, Events & Playback, Network, Ninjii and More settings
+    And the server rows should name no server with one profile selected
+
+  @all
+  Scenario: Fullscreen when turned sideways can be turned off and stays off
+    When I navigate to the "Settings" page
+    And I turn off fullscreen when turned sideways
     And I navigate to the "Dashboard" page
     And I navigate to the "Settings" page
-    And I expand the Advanced settings section
-    Then the force-disable multiport toggle should be enabled
+    Then fullscreen when turned sideways should be off
+
+  @all
+  Scenario: More settings links open the page that owns the setting
+    When I navigate to the "Settings" page
+    And I open the "notifications" link under More settings
+    Then I should be on the "Notifications" page
 
   @all
   Scenario: Disabling log redaction warns that credentials will be logged
     When I navigate to the "Settings" page
-    And I expand the Advanced settings section
     And I enable the log redaction toggle
     Then I should see the log redaction warning
     When I disable the log redaction toggle
     Then the log redaction warning should be gone
 
   @all
+  Scenario: Force-disable multiport toggle persists across navigation
+    When I navigate to the "Settings" page
+    And I expand the "live-streaming" settings section
+    And I expand the Advanced streaming settings
+    And I enable the force-disable multiport toggle
+    And I navigate to the "Dashboard" page
+    And I navigate to the "Settings" page
+    And I expand the "live-streaming" settings section
+    And I expand the Advanced streaming settings
+    Then the force-disable multiport toggle should be enabled
+
+  @all
+  Scenario: Search finds a setting inside a collapsed section
+    When I navigate to the "Settings" page
+    And I collapse the "live-streaming" settings section
+    And I search settings for "multi-port"
+    Then the force-disable multiport toggle should be visible
+    And the "general" settings section should be hidden
+    When I clear the settings search
+    Then the "live-streaming" settings section should be collapsed
+    And the "general" settings section should be visible
+
+  @all
   Scenario: WebRTC STUN toggle persists across navigation
     When I navigate to the "Settings" page
+    And I expand the Advanced streaming settings
     And I enable the WebRTC STUN toggle
     And I navigate to the "Dashboard" page
     And I navigate to the "Settings" page
+    And I expand the Advanced streaming settings
     Then the WebRTC STUN toggle should be enabled
 
   @all

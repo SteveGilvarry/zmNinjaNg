@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import { StrictMode } from 'react';
+
+vi.mock('../../../api/store-gates', () => import('../../../tests/fake-store-gates'));
+vi.mock('../../../lib/security/secureStorage', () => import('../../../tests/fake-secure-storage'));
+
 import { ZmsEventPlayer } from '../ZmsEventPlayer';
 import { asProfileId, type ProfileId } from '../../../api/types';
 import {
@@ -9,6 +13,10 @@ import {
   ZMS_STREAM_DEAD_POLLS,
   ZMS_STREAM_MAX_RESTARTS,
 } from '../../../lib/zmninja-ng-constants';
+import * as freshTokenModule from '../../../hooks/useFreshAccessToken';
+import { useAuthStore } from '../../../stores/auth';
+import { seedProfiles, resetProfileFixture } from '../../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../../tests/fake-store-gates';
 
 const httpGetMock = vi.fn().mockResolvedValue({ data: {} });
 
@@ -22,42 +30,10 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-vi.mock('../../../lib/logger', () => ({
-  log: {
-    zmsEventPlayer: vi.fn(),
-    eventProgressBar: vi.fn(),
-  },
-  LogLevel: {
-    DEBUG: 0,
-    INFO: 1,
-    WARN: 2,
-    ERROR: 3,
-    NONE: 4,
-  },
-}));
-
-vi.mock('../../../hooks/useBandwidthSettings', () => ({
-  // Large interval so the status poll never fires during a test
-  useBandwidthSettings: () => ({ zmsStatusInterval: 600000 }),
-}));
-
-// Parented by profile id, like the real hook: an aggregate is not a profile,
-// so an unparented call resolves to the empty auth slice and never goes fresh
-// (refs #337).
-const freshByProfile: Record<string, boolean> = {};
-const freshAccessTokenMock = vi.fn((profileId?: string) => ({
-  isFresh: freshByProfile[profileId ?? 'current'] ?? true,
-}));
-vi.mock('../../../hooks/useFreshAccessToken', () => ({
-  useFreshAccessToken: (profileId?: string) => freshAccessTokenMock(profileId),
-}));
-
-vi.mock('../../../hooks/useCurrentProfile', () => ({
-  useCurrentProfile: () => ({
-    currentProfile: null,
-    settings: { apiTimeoutSeconds: 15 },
-  }),
-}));
+vi.mock('../../../lib/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/logger')>();
+  return { ...actual, log: { ...actual.log, zmsEventPlayer: vi.fn(), eventProgressBar: vi.fn() } };
+});
 
 vi.mock('../../../hooks/useZoomPan', () => ({
   useZoomPan: () => ({
@@ -80,7 +56,7 @@ vi.mock('../../../api/events', () => ({
 }));
 
 function renderPlayer(
-  props: { suspended?: boolean; showNotice?: boolean; profileId?: ProfileId } = {}
+  props: { suspended?: boolean; showNotice?: boolean; profileId?: ProfileId; fullscreen?: boolean; caption?: React.ReactNode } = {}
 ) {
   return render(
     <ZmsEventPlayer
@@ -128,11 +104,26 @@ function stubTrack(): HTMLElement {
   return track;
 }
 
+// Real profile/settings/auth stores for every test in this file: 'current'
+// is the page's own profile (unparented calls resolve to it), 'p-owner' and
+// 'p-cold' back the token-freshness describe below. bandwidthMode 'low'
+// gives useBandwidthSettings a real (now unmocked) zmsStatusInterval of 5s -
+// POLL_MS below matches it.
+beforeEach(() => {
+  seedProfiles(['current', 'p-owner', 'p-cold'], {
+    settings: { current: { bandwidthMode: 'low' }, 'p-owner': { bandwidthMode: 'low' }, 'p-cold': { bandwidthMode: 'low' } },
+  });
+});
+
+afterEach(() => {
+  resetProfileFixture();
+  resetFakeStoreGates();
+});
+
 describe('ZmsEventPlayer', () => {
   beforeEach(() => {
     cleanup();
     httpGetMock.mockClear();
-    freshAccessTokenMock.mockClear();
   });
 
   afterEach(() => {
@@ -151,6 +142,49 @@ describe('ZmsEventPlayer', () => {
   // The ZMS notice explains an unexpected substitution, so it shows only when
   // MP4 playback failed and the page fell back to ZMS (#340). A JPEG-only
   // event, TV mode, or the per-monitor force setting are not substitutions.
+  it('gives the picture the full height in fullscreen instead of a 16:9 box (refs #462)', () => {
+    renderPlayer();
+    expect(screen.getByTestId('zms-video-area').className).toContain('aspect-video');
+    expect(screen.queryByTestId('zms-fullscreen-controls')).toBeNull();
+    expect(screen.getByTestId('zms-speed-100')).toBeTruthy();
+
+    cleanup();
+    renderPlayer({ fullscreen: true });
+    const area = screen.getByTestId('zms-video-area');
+    expect(area.className).not.toContain('aspect-video');
+    expect(area.className).toContain('h-full');
+    // Only transport and progress ride on the picture; the full card with
+    // speed presets would leave a landscape phone no room for it.
+    const overlay = screen.getByTestId('zms-fullscreen-controls');
+    expect(overlay.contains(screen.getByTestId('zms-play-pause'))).toBe(true);
+    expect(screen.queryByTestId('zms-speed-100')).toBeNull();
+  });
+
+  it('puts the caption between the picture and the transport controls, and drops it in fullscreen', () => {
+    renderPlayer({ caption: <p data-testid="zms-caption">Oct 18, 6:00 AM</p> });
+    const caption = screen.getByTestId('zms-caption');
+    const follows = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(screen.getByTestId('zms-video-area').compareDocumentPosition(caption) & follows).toBeTruthy();
+    expect(caption.compareDocumentPosition(screen.getByTestId('zms-play-pause')) & follows).toBeTruthy();
+
+    cleanup();
+    renderPlayer({ caption: <p data-testid="zms-caption">Oct 18, 6:00 AM</p>, fullscreen: true });
+    expect(screen.queryByTestId('zms-caption')).toBeNull();
+  });
+
+  it('collapses the speed and frame-jump card, keeping play controls, and remembers it', () => {
+    localStorage.clear();
+    renderPlayer();
+    fireEvent.click(screen.getByTestId('zms-options-card-toggle'));
+    expect(screen.queryByTestId('zms-speed-100')).toBeNull();
+    expect(screen.getByTestId('zms-play-pause')).toBeTruthy();
+
+    cleanup();
+    renderPlayer();
+    expect(screen.queryByTestId('zms-speed-100')).toBeNull();
+    localStorage.clear();
+  });
+
   it('shows the ZMS notice only when playback fell back from video', () => {
     renderPlayer();
     expect(screen.queryByText('event_detail.zms_playback')).toBeNull();
@@ -160,39 +194,68 @@ describe('ZmsEventPlayer', () => {
     expect(screen.getByText('event_detail.zms_playback')).toBeTruthy();
   });
 
-  // Suspension (#272): the frame viewer covers the stream, so it pauses while
-  // open and resumes on close. CMD_PAUSE is 1 and CMD_PLAY is 2.
-  it('pauses a running stream while suspended and resumes it on release', () => {
+  // Suspension (#272, #547): something covers the stream (the frame viewer,
+  // the Nearby panel). A paused zms keeps its MJPEG response open and holds
+  // one of the browser's connections to the server, so the stream is quit,
+  // not paused, and a running one restarts on a fresh connkey on release.
+  const suspendedPlayer = (suspended: boolean) => (
+    <ZmsEventPlayer portalUrl="https://zm.test" eventId="42" profileId={undefined} token="tok" totalFrames={100}
+      alarmFrames={0} eventLength={10} suspended={suspended} />
+  );
+
+  it('quits a running stream while suspended and restarts it on a fresh connkey on release', () => {
     const { rerender } = renderPlayer();
+    const streamConnkey = connkeyOf(getStreamImg().src);
+    fireEvent.load(getStreamImg());
 
-    rerender(
-      <ZmsEventPlayer portalUrl="https://zm.test" eventId="42" profileId={undefined} token="tok" totalFrames={100}
-        alarmFrames={0} eventLength={10} suspended />
-    );
-    expect(callsForCommand('1')).toHaveLength(1);
+    rerender(suspendedPlayer(true));
+    expect(quitCalls().map((c) => connkeyOf(c[0] as string))).toEqual([streamConnkey]);
+    expect(callsForCommand('1')).toHaveLength(0);
 
-    rerender(
-      <ZmsEventPlayer portalUrl="https://zm.test" eventId="42" profileId={undefined} token="tok" totalFrames={100}
-        alarmFrames={0} eventLength={10} suspended={false} />
-    );
-    expect(callsForCommand('2')).toHaveLength(1);
+    rerender(suspendedPlayer(false));
+    expect(connkeyOf(getStreamImg().src)).not.toBe(streamConnkey);
+    expect(screen.getByTestId('zms-play-pause').getAttribute('title')).toBe('event_detail.pause');
   });
 
-  it('leaves an already paused stream paused after suspension', () => {
+  // Back from a nearby event lands on this event with the panel already open,
+  // so the player mounts suspended. Starting the stream then would hold a
+  // connection behind the panel and leak it when release restarts the stream.
+  it('starts no stream while mounted suspended, and one on release', () => {
+    const { rerender } = render(suspendedPlayer(true));
+    expect(screen.queryByAltText('event_detail.event_playback')).toBeNull();
+
+    rerender(suspendedPlayer(false));
+    expect(connkeyOf(getStreamImg().src)).toBeTruthy();
+    expect(screen.getByTestId('zms-play-pause').getAttribute('title')).toBe('event_detail.pause');
+    expect(quitCalls()).toHaveLength(0);
+  });
+
+  it('does not quit the suspended stream a second time on unmount', () => {
+    vi.useFakeTimers();
+    const { rerender, unmount } = renderPlayer();
+    fireEvent.load(getStreamImg());
+    rerender(suspendedPlayer(true));
+
+    unmount();
+    vi.advanceTimersByTime(ZM_INTEGRATION.cmdQuitGraceMs * 2);
+
+    expect(quitCalls()).toHaveLength(1);
+  });
+
+  it('leaves an already paused stream stopped after suspension, and play starts a new one', () => {
     const { rerender } = renderPlayer();
+    const streamConnkey = connkeyOf(getStreamImg().src);
+    fireEvent.load(getStreamImg());
     fireEvent.click(screen.getByTitle('event_detail.pause'));
-    expect(callsForCommand('1')).toHaveLength(1);
 
-    rerender(
-      <ZmsEventPlayer portalUrl="https://zm.test" eventId="42" profileId={undefined} token="tok" totalFrames={100}
-        alarmFrames={0} eventLength={10} suspended />
-    );
-    rerender(
-      <ZmsEventPlayer portalUrl="https://zm.test" eventId="42" profileId={undefined} token="tok" totalFrames={100}
-        alarmFrames={0} eventLength={10} suspended={false} />
-    );
+    rerender(suspendedPlayer(true));
+    rerender(suspendedPlayer(false));
+    expect(quitCalls()).toHaveLength(1);
+    expect(connkeyOf(getStreamImg().src)).toBe(streamConnkey);
+    expect(screen.getByTestId('zms-play-pause').getAttribute('title')).toBe('event_detail.play');
 
-    expect(callsForCommand('1')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('zms-play-pause'));
+    expect(connkeyOf(getStreamImg().src)).not.toBe(streamConnkey);
     expect(callsForCommand('2')).toHaveLength(0);
   });
 
@@ -206,7 +269,8 @@ describe('ZmsEventPlayer', () => {
 
     expect(screen.queryByTestId('zms-jump-to-alarm-frame')).toBeNull();
     expect(screen.getByTestId('zms-quick-jump-alarm-frame')).toBeTruthy();
-    expect(screen.getByTestId('zms-jump-to-max-score-frame')).toBeTruthy();
+    // The max-score thumbnail folds away with the rest of Playback options.
+    expect(screen.getByTestId('zms-options-card')).toContainElement(screen.getByTestId('zms-jump-to-max-score-frame'));
   });
 
   it('drops the max-score card when it is the same frame as the alarm', () => {
@@ -238,7 +302,7 @@ describe('ZmsEventPlayer', () => {
 
     // Fire one status poll so the player learns the real duration (20s).
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(600000);
+      await vi.advanceTimersByTimeAsync(5000);
     });
 
     // Seek to the end: the offset must be the full reported duration (20s),
@@ -313,7 +377,7 @@ describe('ZmsEventPlayer', () => {
 
     // One poll teaches the player the stream is advancing (duration known).
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(600000);
+      await vi.advanceTimersByTimeAsync(5000);
     });
     httpGetMock.mockClear();
 
@@ -441,7 +505,7 @@ describe('ZmsEventPlayer', () => {
  */
 describe('ZmsEventPlayer stream recovery', () => {
   // Matches the zmsStatusInterval the bandwidth mock reports.
-  const POLL_MS = 600000;
+  const POLL_MS = 5000; // matches bandwidthMode 'low' -> zmsStatusInterval
 
   const pollTimes = async (count: number) => {
     await act(async () => {
@@ -544,12 +608,12 @@ describe('ZmsEventPlayer stream recovery', () => {
 describe('ZmsEventPlayer token freshness', () => {
   beforeEach(() => {
     cleanup();
-    freshAccessTokenMock.mockClear();
   });
 
   it('asks about the owning profile, not the current one', () => {
+    const spy = vi.spyOn(freshTokenModule, 'useFreshAccessToken');
     renderPlayer({ profileId: asProfileId('p-owner') });
-    expect(freshAccessTokenMock).toHaveBeenCalledWith('p-owner');
+    expect(spy).toHaveBeenCalledWith('p-owner');
   });
 
   it('streams the event once that profile has a fresh token', () => {
@@ -560,10 +624,11 @@ describe('ZmsEventPlayer token freshness', () => {
   // An <img src=""> paints the browser's broken-image glyph and its alt text
   // over the no-video placeholder, which is what the placeholder is for.
   it('renders no image at all while the URL is unavailable', () => {
-    freshByProfile['p-cold'] = false;
+    // No token at all for p-cold (real useFreshAccessToken): requiresAuth
+    // stays true with nothing to refresh into, so isFresh is false.
+    useAuthStore.getState().logout(asProfileId('p-cold'));
     renderPlayer({ profileId: asProfileId('p-cold') });
 
     expect(screen.queryByAltText('event_detail.event_playback')).toBeNull();
-    delete freshByProfile['p-cold'];
   });
 });

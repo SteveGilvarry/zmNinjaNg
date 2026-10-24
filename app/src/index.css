@@ -46,6 +46,8 @@
   --sai-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
   --sai-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
   --sai-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  /* Edit-mode resize handles: Montage's grid and the replay tiles. */
+  --edit-handle: rgba(250, 204, 21, 0.8);
 }
 
 /* Height of the thin fullscreen toolbars (montage, monitor detail). One
@@ -205,7 +207,7 @@
   z-index: 40 !important;
   background: transparent !important;
   border-style: solid !important;
-  border-color: rgba(250, 204, 21, 0.8) !important;
+  border-color: var(--edit-handle) !important;
   border-width: 0 !important;
 }
 .react-grid-item > .react-resizable-handle::after {
@@ -250,6 +252,16 @@
   animation: alarm-pulse 2s ease-in-out infinite;
 }
 
+/* The app-wide reduced-motion rule caps every animation at one 0.01ms
+   iteration, which freezes this one on its 0% frame: transparent. A frozen
+   spinner still reads as loading, but a frozen alarm conveys nothing at all,
+   so hold the tint statically instead of animating it. */
+@media (prefers-reduced-motion: reduce) {
+  .montage-alarm-pulse {
+    background-color: rgba(220, 38, 38, 0.35);
+  }
+}
+
 /* View transitions (Live Activity reorder, refs #313). Only the tiles carry a
    view-transition-name, and the browser would otherwise cross-fade a snapshot
    of the whole page around them, which over live video reads as a flash. The
@@ -277,15 +289,20 @@
     --muted-foreground: 215.4 16.3% 44%;
     --accent: 210 40% 96.1%;
     --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 210 40% 98%;
     --border: 214.3 31.8% 91.4%;
     --input: 214.3 31.8% 91.4%;
     --ring: 222.2 84% 4.9%;
     --radius: 0.5rem;
+    /* Tells the engine to paint native widget chrome - the datetime-local
+       calendar button, scrollbars, the picker popup - for a light page.
+       Without it the calendar glyph stays black on the dark themes. */
+    color-scheme: light;
   }
 
   .dark {
+    color-scheme: dark;
     --background: 222.2 84% 4.9%;
     --foreground: 210 40% 98%;
     --card: 222.2 84% 4.9%;
@@ -319,7 +336,7 @@
     --secondary: 220 16% 20%;
     --secondary-foreground: 210 30% 95%;
     --muted: 220 16% 20%;
-    --muted-foreground: 215 15% 60%;
+    --muted-foreground: 215 15% 61%;
     --accent: 220 16% 22%;
     --accent-foreground: 210 30% 95%;
     --destructive: 0 62.8% 30.6%;
@@ -363,10 +380,10 @@
     --secondary: 35 25% 87%;
     --secondary-foreground: 28 25% 18%;
     --muted: 35 25% 87%;
-    --muted-foreground: 28 12% 48%;
+    --muted-foreground: 28 14% 38%;
     --accent: 35 25% 87%;
     --accent-foreground: 28 25% 18%;
-    --destructive: 0 84.2% 60.2%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 36 33% 95%;
     --border: 32 20% 82%;
     --input: 32 20% 82%;

@@ -4,35 +4,30 @@
  * widgets. Each aggregate keeps its own dashboard, so reading the wrong
  * bucket while a group is active shows an empty dashboard with no way to edit
  * it (refs #337).
+ *
+ * Runs against the real profile, settings and auth stores; only the
+ * dashboard store (out of scope here) and the HTTP client stay faked.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import Dashboard from '../Dashboard';
 import { ALL_PROFILES_ID, mintVirtualProfileId } from '../../api/types';
+import { useProfileStore } from '../../stores/profile';
+import { useSettingsStore } from '../../stores/settings';
+import { seedProfiles, resetProfileFixture } from '../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../tests/fake-store-gates';
+import { useDashboardStore, type DashboardWidget } from '../../stores/dashboard';
 
-const widget = {
+vi.mock('../../api/store-gates', () => import('../../tests/fake-store-gates'));
+vi.mock('../../lib/security/secureStorage', () => import('../../tests/fake-secure-storage'));
+
+const widget: DashboardWidget = {
   id: 'widget-1',
   type: 'events',
   title: 'Recent Events',
-  layout: { x: 0, y: 0, w: 4, h: 3 },
+  layout: { i: 'widget-1', x: 0, y: 0, w: 4, h: 3 },
   settings: { eventCount: 5 },
 };
-
-let widgetBuckets: Record<string, Array<typeof widget>> = {};
-let profileState: Record<string, unknown> = {};
-
-vi.mock('../../stores/dashboard', () => ({
-  useDashboardStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ widgets: widgetBuckets, isEditing: false, toggleEditMode: vi.fn() }),
-}));
-
-vi.mock('../../stores/profile', () => ({
-  useProfileStore: (selector: (state: Record<string, unknown>) => unknown) => selector(profileState),
-}));
-
-vi.mock('zustand/react/shallow', () => ({
-  useShallow: (fn: unknown) => fn,
-}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -51,20 +46,20 @@ vi.mock('../../components/common/RefreshButton', () => ({
   RefreshButton: () => <button type="button" data-testid="dashboard-refresh-button" />,
 }));
 
-const profile = { id: 'profile-1', name: 'Home' };
-
 describe('Dashboard page', () => {
   beforeEach(() => {
-    widgetBuckets = {};
-    profileState = {
-      profiles: [profile],
-      currentProfileId: 'profile-1',
-      virtualProfiles: [],
-    };
+    useDashboardStore.setState({ widgets: {}, isEditing: false });
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
+    useDashboardStore.setState({ widgets: {}, isEditing: false });
   });
 
   it("shows the edit chrome for the current profile's own widgets", () => {
-    widgetBuckets = { 'profile-1': [widget] };
+    const [profile] = seedProfiles(['profile-1']);
+    useDashboardStore.setState({ widgets: { [profile.id]: [widget] } });
 
     render(<Dashboard />);
 
@@ -72,13 +67,13 @@ describe('Dashboard page', () => {
   });
 
   it("reads the active group's own bucket, not the ALL sentinel's", () => {
+    const [profile] = seedProfiles(['profile-1']);
     const group = mintVirtualProfileId();
-    widgetBuckets = { [group]: [widget], [ALL_PROFILES_ID]: [] };
-    profileState = {
-      profiles: [profile],
+    useProfileStore.setState({
       currentProfileId: group,
-      virtualProfiles: [{ id: group, name: 'Backyard', memberProfileIds: ['profile-1'] }],
-    };
+      virtualProfiles: [{ id: group, name: 'Backyard', memberProfileIds: [profile.id] }],
+    });
+    useDashboardStore.setState({ widgets: { [group]: [widget], [ALL_PROFILES_ID]: [] } });
 
     render(<Dashboard />);
 
@@ -86,16 +81,47 @@ describe('Dashboard page', () => {
   });
 
   it('shows no edit chrome when the active bucket is empty', () => {
+    const [profile] = seedProfiles(['profile-1']);
     const group = mintVirtualProfileId();
-    widgetBuckets = { [ALL_PROFILES_ID]: [widget] };
-    profileState = {
-      profiles: [profile],
+    useProfileStore.setState({
       currentProfileId: group,
-      virtualProfiles: [{ id: group, name: 'Backyard', memberProfileIds: ['profile-1'] }],
-    };
+      virtualProfiles: [{ id: group, name: 'Backyard', memberProfileIds: [profile.id] }],
+    });
+    useDashboardStore.setState({ widgets: { [ALL_PROFILES_ID]: [widget] } });
 
     render(<Dashboard />);
 
     expect(screen.queryByTestId('dashboard-edit-toggle')).not.toBeInTheDocument();
+  });
+
+  // The widgets read eventsGroupByServer from the group's own bucket, which
+  // is where this toggle writes it (refs #529).
+  it("toggles grouping by server in the active group's own bucket", () => {
+    const [profile] = seedProfiles(['profile-1']);
+    const group = mintVirtualProfileId();
+    useProfileStore.setState({
+      currentProfileId: group,
+      virtualProfiles: [{ id: group, name: 'Backyard', memberProfileIds: [profile.id] }],
+    });
+    useDashboardStore.setState({ widgets: { [group]: [widget] } });
+
+    render(<Dashboard />);
+    const toggle = screen.getByTestId('dashboard-group-by-server');
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(toggle).toHaveAttribute('title', 'monitors.group_by_server');
+    fireEvent.click(toggle);
+
+    expect(useSettingsStore.getState().getProfileSettings(group).eventsGroupByServer).toBe(true);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('offers no group-by-server toggle for a single profile', () => {
+    const [profile] = seedProfiles(['profile-1']);
+    useDashboardStore.setState({ widgets: { [profile.id]: [widget] } });
+
+    render(<Dashboard />);
+
+    expect(screen.getByTestId('dashboard-edit-toggle')).toBeInTheDocument();
+    expect(screen.queryByTestId('dashboard-group-by-server')).not.toBeInTheDocument();
   });
 });

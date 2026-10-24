@@ -4,31 +4,46 @@ Profiles store connection details for your ZoneMinder servers. You can create mu
 
 ## Adding a Profile
 
+```{figure} ../_static/img/screens/profiles/add.jpg
+:align: right
+:width: 240px
+:alt: The Add New Profile form with an Import from QR Code button, profile name, server URL, username, password, and a self-signed certificate switch
+
+The Add New Profile form
+```
+
 1. Open zmNinjaNg, if no profile exists, you'll land on the Profiles screen
-2. Tap **Add Profile**
+2. Tap the **+** button at the top of the Server Connections card
 3. Fill in the connection details:
 
 | Field | Description | Example |
 |-------|-------------|---------|
-| **Name** | A label for this profile | "Home Cameras" |
-| **Portal URL** | Your ZoneMinder server URL | `https://zm.example.com/zm` |
+| **Profile Name** | A label for this profile | "Home Cameras" |
+| **Server URL** | Your ZoneMinder server URL | `https://zm.example.com/zm` |
 | **Username** | ZoneMinder login username | `admin` |
 | **Password** | ZoneMinder login password | |
 
-4. Tap **Test Connection** to verify the credentials and API access
-5. Tap **Save**
+4. Tap **Add**. The app verifies the credentials and API access before saving the profile
 
 :::{tip}
-The Portal URL should point to the base ZoneMinder web path, typically ending in `/zm`. zmNinjaNg will auto-discover the API endpoint from there.
+The Server URL should point to the base ZoneMinder web path, typically ending in `/zm`. zmNinjaNg will auto-discover the API endpoint from there.
 :::
 
 ## QR Code Import
 
-When adding a profile, tap the **Scan QR Code** button to populate the form by scanning a QR code that contains profile data. This avoids retyping the URL, username, and password on a new device.
+When adding a profile, tap the **Import from QR Code** button to populate the form by scanning a QR code that contains profile data. This avoids retyping the URL, username, and password on a new device.
 
 The profile data (including password) is transferred via the QR code. No data is sent over the network during this process.
 
 ## Switching Profiles
+
+```{figure} ../_static/img/screens/profiles/list.jpg
+:align: right
+:width: 240px
+:alt: The Profiles screen with one profile card named Demo Server marked Default
+
+The Profiles screen
+```
 
 If you have multiple profiles, tap on a profile card to switch to it. The app will reconnect to the selected server.
 
@@ -40,7 +55,7 @@ Once you have two or more profiles that aren't disabled, a **New Virtual Profile
 
 Each group gets its own card at the end of the profile list, showing how many servers it holds. **Details** on the card lists the address of each server the group pulls from. Switch into the group with its **Switch** button, the same as a profile row; edit and delete live in the card's ⋮ menu. A group whose servers are all disabled or deleted offers no Switch at all, since it would land on empty screens; the menu keeps working, which is the only way out of that state. The profile switcher lists groups after the profiles, behind the same two-enabled-profiles rule as the button.
 
-A group aggregates Monitors, Montage, Events (including its montage/grid view), Timeline, Dashboard, and Live Activity. The Monitors and Montage screens show every camera from every server in the group, and each card or tile carries a chip naming the server it came from; Montage caps the total number of live streams it opens at once, so a large combined camera count doesn't try to open every stream from every server simultaneously. A toggle at the top of Monitors groups the cards by server instead of one flat list. Events and Timeline merge the group's history into one list, grid, or canvas, sorted by actual time across servers in different timezones, and each event carries the same server chip. If a server is unreachable while others respond, its data is skipped and an error strip with a retry button appears for it; data from every reachable server still shows. Tapping a monitor or event opens its detail directly, without switching the active profile first, and a push notification for any known server's event opens straight to that event the same way. The notification bell badge and its history sum the group's own unread counts and events. The app also remembers the last page you were on separately for each group and each profile, so switching into a group returns you to wherever you last left it there, not wherever the profile you switched from was showing.
+A group aggregates Monitors, Montage, Events (including its montage/grid view), Timeline, Dashboard, and Live Activity. The Monitors and Montage screens show every camera from every server in the group, and each card or tile carries a chip naming the server it came from; Montage caps the total number of live streams it opens at once, so a large combined camera count doesn't try to open every stream from every server simultaneously. A group-by-server toggle at the top of Monitors groups the cards by server instead of one flat list, and Events has the same toggle for its list and its grid. Live Activity has the toggle too and shares its on/off state with Monitors and Montage; the Dashboard's and Timeline's toggles share Events' state, splitting the Dashboard's event widgets by server and marking where each server's rows start on the Timeline. Wherever the app sections by server (Monitors, Montage, Live Activity, both Events views, and the Dashboard's Recent Events and Heatmap widgets), a row of server buttons above the sections jumps to one, and a section's header folds that server away and back; folding a montage section stops its streams. Folds are remembered per device and change no count or filter. Events and Timeline merge the group's history into one list, grid, or canvas, sorted by actual time across servers in different timezones, and each event carries the same server chip. If a server is unreachable while others respond, its data is skipped and an error strip with a retry button appears for it; data from every reachable server still shows. Tapping a monitor or event opens its detail directly, without switching the active profile first, and a push notification for any known server's event opens straight to that event the same way. The notification bell badge and its history sum the group's own unread counts and events. The app also remembers the last page you were on separately for each group and each profile, so switching into a group returns you to wherever you last left it there, not wherever the profile you switched from was showing.
 
 Live Activity aggregates the same way: every member's watched monitors feed the same alarm grid, each tile carrying its server chip. The total number of monitors watched at once across the group is capped, drawn evenly round-robin from each member so one busy server can't crowd the rest out; hitting the cap shows an overflow line reporting how many monitors aren't being watched. The page's poll interval, dwell time, and tile count stay one group-wide setting, same as its other preferences, but which monitors to watch is still a per-server list - the settings dialog's ignore-list section gets its own profile picker while aggregating so you can edit one server's watch list at a time.
 
@@ -64,6 +79,14 @@ Deleting a group deletes the group and the settings it accumulated. The servers 
 
 ## Editing a Profile
 
+```{figure} ../_static/img/screens/profiles/edit.jpg
+:align: center
+:width: 360px
+:alt: The Edit Profile dialog with name, portal, API, and streaming URLs, username, password, and a self-signed certificate switch
+
+The Edit Profile dialog
+```
+
 Choose **Edit** from a profile card's ⋮ menu to modify the connection details. You can change the URL, credentials, or display name.
 
 Each profile card keeps its portal, API, and streaming addresses behind
@@ -78,7 +101,7 @@ Choose **Disable** from a profile card's ⋮ menu to switch it off without delet
 
 Choose **Delete** from a profile card's ⋮ menu. You'll be asked to confirm before the profile is removed. The last remaining profile offers no Delete, since the app would have no server left to talk to.
 
-**Delete all profiles** lives in the ⋮ menu beside **Add Profile**, away from the buttons you reach for daily.
+**Delete All** lives in the ⋮ menu beside the **+** button, away from the buttons you reach for daily.
 
 ## Security
 
@@ -95,7 +118,7 @@ Passwords are never stored in plaintext.
 **"Connection failed"**
 - Verify the Portal URL is correct and accessible from your device
 - Check that ZoneMinder API is enabled (`OPT_USE_API = 1` in ZoneMinder options)
-- If using a self-signed certificate, enable **Allow self-signed certificates** in Settings > Advanced (or toggle it when adding the profile)
+- If using a self-signed certificate, enable **Allow self-signed certificates** in Settings > Network (or toggle it when adding the profile)
 - On Android, if only the LAN address fails while a remote URL works, the device may be withholding local network permission, see {doc}`faq`
 
 **"Authentication failed"**

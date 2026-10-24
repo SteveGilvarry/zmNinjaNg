@@ -15,7 +15,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { getStreamUrl } from '../api/monitors';
 import { resolveMinStreamingPort } from '../lib/monitor/multiport';
-import { useProfileById } from './useCurrentProfile';
+import { useCurrentProfile, useProfileById } from './useCurrentProfile';
 import { useViewPrefs } from './useViewPrefs';
 import { useBandwidthSettings } from './useBandwidthSettings';
 import { useStreamLifecycle } from './useStreamLifecycle';
@@ -23,10 +23,12 @@ import { useAnalysisFrames } from './useAnalysisFrames';
 import { useFreshAccessToken } from './useFreshAccessToken';
 import { useServerUrls } from './useServerUrls';
 import { useVisibilityResume } from './useVisibilityResume';
-import { useAuthStore } from '../stores/auth';
+import { useAuthStore, useAuthSlice } from '../stores/auth';
 import { log, LogLevel } from '../lib/logger';
 import { planReconnect } from '../lib/monitor/reconnect-backoff';
 import { ZM_INTEGRATION } from '../lib/zmninja-ng-constants';
+import { ZMS_FRAMES_PARAM_MIN_VERSION, ZM_DECODING_ONDEMAND } from '../lib/zm/zm-constants';
+import { isZmVersionAtLeast } from '../lib/zm/zm-version';
 import type { StreamOptions, ProfileId } from '../api/types';
 
 interface UseMonitorStreamOptions {
@@ -47,6 +49,12 @@ interface UseMonitorStreamOptions {
    * instead of the globally-selected profile.
    */
   profileId?: ProfileId | null;
+  /**
+   * The monitor's ZM `Decoding` value, when the server reports one. Only
+   * snapshot polling reads it: a monitor that decodes on demand needs a
+   * different request shape (see snapshotSendsOneJpeg below).
+   */
+  decoding?: string;
 }
 
 interface UseMonitorStreamReturn {
@@ -96,6 +104,7 @@ export function useMonitorStream({
   enabled = true,
   viewModeOverride,
   profileId,
+  decoding,
 }: UseMonitorStreamOptions): UseMonitorStreamReturn {
   const { profile: currentProfile, settings } = useProfileById(profileId);
   // Streaming Mode and analysis frames are view preferences, so the active
@@ -109,6 +118,25 @@ export function useMonitorStream({
   const resolvedPortalUrl = portalPath ? portalPath.replace(/\/index\.php$/, '') : currentProfile?.portalUrl;
 
   const effectiveViewMode = viewModeOverride ?? viewPrefs.viewMode;
+  // Snapshot polling shape. mode=single reads the shared-memory image without
+  // marking the monitor as viewed, so a monitor that only decodes on demand
+  // stops decoding between polls and its picture freezes (refs #383). A jpeg
+  // stream capped at one frame runs one pass of the streaming loop, which does
+  // mark the monitor viewed, so those monitors poll that way instead. Only
+  // Decoding=Ondemand needs it. Always never stops decoding, and the two
+  // keyframe modes keep decoding keyframes with nobody watching, so shared
+  // memory holds a recent picture and they stay on the cheaper mode=single:
+  // frames=1 starts a streaming pass per poll, which across a large montage is
+  // what made it crawl (refs #507). Their tiles advance a keyframe at a time.
+  // So do servers that report no Decoding at all: no Decoding field means a ZM
+  // too old to understand frames=, which it would log as unknown and then
+  // stream forever. The version check covers the 1.37 development builds that
+  // grew Decoding before zms grew frames=.
+  const zmVersion = useAuthSlice(currentProfile?.id ?? null).version;
+  const snapshotSendsOneJpeg =
+    effectiveViewMode === 'snapshot' &&
+    decoding === ZM_DECODING_ONDEMAND &&
+    isZmVersionAtLeast(zmVersion, ZMS_FRAMES_PARAM_MIN_VERSION);
   // Multi-port only applies in streaming mode, and only when not force-disabled.
   const effectiveMinStreamingPort =
     effectiveViewMode === 'streaming'
@@ -124,19 +152,55 @@ export function useMonitorStream({
   // and gets the quicker schedule (see lib/monitor/reconnect-backoff).
   const streamStartedAtRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Mirror settings.insomnia into a ref so the scheduleReconnect closure
-  // reads the latest value without re-running its effect.
-  const insomniaRef = useRef(settings.insomnia);
-  insomniaRef.current = settings.insomnia;
+  // Mirror insomnia into a ref so the scheduleReconnect closure reads the
+  // latest value without re-running its effect. Keep-awake is selection-scoped,
+  // so it comes from the current selection, not the monitor's server (refs #536).
+  const { settings: selectionSettings } = useCurrentProfile();
+  const insomniaRef = useRef(selectionSettings.insomnia);
+  insomniaRef.current = selectionSettings.insomnia;
   const [imageSrc, setImageSrc] = useState<string>('');
   // The src that last fired `load`. Compared against the current one rather
   // than kept as a boolean flag, so a src swap withdraws the frame during the
   // same render that introduces it. A flag reset from an effect would not: an
   // effect runs after paint, which is one painted frame of the old picture
-  // under the new connection. refs #352
+  // under the new connection. refs #352. The two deliberate exceptions, where
+  // the old picture is worth keeping, are read off the gate below.
   const [loadedSrc, setLoadedSrc] = useState<string>('');
 
   // Stream lifecycle: connKey generation, CMD_QUIT on regen/unmount, media abort
+  // What this stream asks zms to resize to. The caller's own value wins over
+  // the bandwidth mode's, the same precedence the URL below spreads in, and it
+  // is computed here because the lifecycle needs it too: a scale change has to
+  // re-open the stream, not just re-point the <img> (refs #478).
+  const effectiveScale = streamOptions.scale ?? bandwidth.imageScale;
+
+  // Set when a scale change re-opens the stream, so the frame gate below keeps
+  // the picture on screen until the replacement decodes (refs #478).
+  const [holdFrameForRestart, setHoldFrameForRestart] = useState(false);
+  const prevScaleRef = useRef(effectiveScale);
+  useEffect(() => {
+    const previous = prevScaleRef.current;
+    if (previous === effectiveScale) return;
+    prevScaleRef.current = effectiveScale;
+    setHoldFrameForRestart(true);
+    log.monitor(
+      `Stream scale changed from ${previous} to ${effectiveScale}, re-opening stream for monitor ${monitorId}`,
+      LogLevel.INFO,
+      { monitorId, previousScale: previous, scale: effectiveScale },
+    );
+  }, [effectiveScale, monitorId]);
+
+  // The hold is a courtesy, not a promise. A restart that never produces a
+  // frame must stop borrowing the old one, or a dead feed reads as a live one.
+  useEffect(() => {
+    if (!holdFrameForRestart) return;
+    const timer = setTimeout(
+      () => setHoldFrameForRestart(false),
+      ZM_INTEGRATION.plannedRestartHoldMs,
+    );
+    return () => clearTimeout(timer);
+  }, [holdFrameForRestart]);
+
   const { connKey, forceRegenerate, releaseConnection } = useStreamLifecycle({
     monitorId,
     portalUrl: resolvedPortalUrl,
@@ -147,6 +211,7 @@ export function useMonitorStream({
     enabled,
     minStreamingPort: effectiveMinStreamingPort,
     profileId: currentProfile?.id,
+    scale: effectiveScale,
   });
 
   // Analysis frames: applied to the live connection by command, and re-applied
@@ -185,11 +250,30 @@ export function useMonitorStream({
     }
   }, [connKey]);
 
-  // Snapshot mode: periodic refresh
+  // When this tile's current src started loading, or 0 once that load has
+  // settled. A browser allows six connections per host, so a montage queues
+  // most of its snapshot requests, and reassigning a pending `<img src>`
+  // cancels the in-flight load without firing `error`. Ticking every tile on
+  // a timer therefore cancels and re-queues work that was about to finish:
+  // past the point where a sweep outlasts the interval the queue never drains
+  // and the tiles stay empty, silently (refs #507).
+  const pendingSinceRef = useRef(0);
+
+  // Snapshot mode: periodic refresh. A tile takes the tick only when its own
+  // request has settled, so the refresh rate degrades to whatever the
+  // transport sustains instead of starving itself. The ceiling keeps a feed
+  // that never answers from holding its slot for good.
   useEffect(() => {
     if (!enabled || effectiveViewMode !== 'snapshot') return;
 
     const interval = setInterval(() => {
+      const pendingSince = pendingSinceRef.current;
+      if (
+        pendingSince !== 0 &&
+        Date.now() - pendingSince < ZM_INTEGRATION.snapshotInFlightCeilingMs
+      ) {
+        return;
+      }
       setCacheBuster(Date.now());
     }, settings.snapshotRefreshInterval * 1000);
 
@@ -201,19 +285,25 @@ export function useMonitorStream({
   // can mount an <img> on a connkey the disable teardown has already quit.
   const streamUrl = enabled && currentProfile && connKey !== 0 && isAccessTokenFresh
     ? getStreamUrl(recordingUrl || currentProfile.cgiUrl, monitorId, {
-      mode: effectiveViewMode === 'snapshot' ? 'single' : 'jpeg',
-      scale: bandwidth.imageScale,
+      mode: effectiveViewMode === 'snapshot' && !snapshotSendsOneJpeg ? 'single' : 'jpeg',
+      frames: snapshotSendsOneJpeg ? 1 : undefined,
+      scale: effectiveScale,
       maxfps:
         effectiveViewMode === 'streaming'
           ? settings.streamMaxFps
           : undefined,
       token: accessToken || undefined,
-      connkey: connKey,
+      // Streaming only: a snapshot request has no command channel to name, and
+      // zms opens a socket per connkey once the request is a jpeg stream.
+      connkey: effectiveViewMode === 'snapshot' ? undefined : connKey,
       // Only use cacheBuster in snapshot mode to force refresh; streaming mode uses only connkey
       cacheBuster: effectiveViewMode === 'snapshot' ? cacheBuster : undefined,
       // Only use multi-port in streaming mode, not snapshot (and not force-disabled)
       minStreamingPort: effectiveMinStreamingPort,
       ...streamOptions,
+      // A snapshot has no frame rate; the caller's maxfps (LiveMonitorPlayer
+      // always passes one) must not put it back after the spread (refs #461).
+      ...(effectiveViewMode === 'snapshot' ? { maxfps: undefined } : {}),
     })
     : '';
 
@@ -222,6 +312,8 @@ export function useMonitorStream({
   // <img>'s native onError handler which the consuming player wires up.
   useEffect(() => {
     setImageSrc(streamUrl);
+    // A new src is a new request in flight; an empty one is nothing loading.
+    pendingSinceRef.current = streamUrl ? Date.now() : 0;
     if (streamUrl && streamStartedAtRef.current === 0) {
       streamStartedAtRef.current = Date.now();
     }
@@ -238,6 +330,10 @@ export function useMonitorStream({
     // Whatever the element is holding, it is not a frame off a working
     // connection any more.
     setLoadedSrc('');
+    // The request settled, badly. A snapshot tile is free to take its next
+    // refresh tick rather than wait out the in-flight ceiling.
+    pendingSinceRef.current = 0;
+    setHoldFrameForRestart(false);
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -268,6 +364,8 @@ export function useMonitorStream({
   const reportStreamLoad = () => {
     analysisFrames.applyOnStreamLoad();
     setLoadedSrc(imageSrc);
+    pendingSinceRef.current = 0;
+    setHoldFrameForRestart(false);
     reconnectAttemptRef.current = 0;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -338,10 +436,16 @@ export function useMonitorStream({
   // matching the src there would blink the tile once per interval. A snapshot
   // that starts failing does fire `error`, which clears loadedSrc, so it still
   // falls back to the placeholder.
+  //
+  // A planned restart is the same case for the same reason: the scale changed,
+  // so the src changed, but the frame on screen came off a healthy stream and
+  // the browser holds it until the new one decodes. An error reconnect never
+  // holds - scheduleReconnect clears loadedSrc precisely because what the
+  // element is showing is no longer a frame off a working connection.
   const hasFrame =
     imageSrc !== '' &&
     loadedSrc !== '' &&
-    (effectiveViewMode === 'snapshot' || loadedSrc === imageSrc);
+    (effectiveViewMode === 'snapshot' || holdFrameForRestart || loadedSrc === imageSrc);
 
   return {
     streamUrl,

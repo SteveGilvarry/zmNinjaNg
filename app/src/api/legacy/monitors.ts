@@ -15,7 +15,7 @@ import {
 } from '../../lib/zm/url-builder';
 import { log, LogLevel } from '../../lib/logger';
 import { wrapWithImageProxy } from '../../lib/zm/proxy-utils';
-import { filterExcludedMonitors } from '../../lib/monitor/filters';
+import { filterExcludedMonitors, sortMonitors } from '../../lib/monitor/filters';
 import { getExcludedMonitorIds } from '../../lib/profile/profile-settings';
 
 /**
@@ -53,6 +53,10 @@ export async function getMonitors(
   if (!options?.includeExcluded) {
     validated.monitors = filterExcludedMonitors(validated.monitors, getExcludedMonitorIds(profileId));
   }
+
+  // Order once, here, so the grid, the montage and live-view stepping all read
+  // the same list in the same order (refs #527).
+  validated.monitors = sortMonitors(validated.monitors);
 
   return validated;
 }
@@ -297,6 +301,7 @@ export function getStreamUrl(
   monitorId: string,
   options: {
     mode?: 'jpeg' | 'single' | 'stream';
+    frames?: number;
     scale?: number;
     width?: number;
     height?: number;

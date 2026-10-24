@@ -9,6 +9,7 @@ import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Card } from '../ui/card';
+import { CollapsibleCard } from '../ui/collapsible-card';
 import { EventProgressBar } from './EventProgressBar';
 import {
   Play,
@@ -26,7 +27,7 @@ import { httpGet } from '../../lib/http';
 import { log, LogLevel } from '../../lib/logger';
 import { getEventZmsUrl, getZmsControlUrl } from '../../lib/zm/url-builder';
 import { ZMS_COMMANDS, zmsCommandName } from '../../lib/zm/zm-constants';
-import { API_REQUEST, EVENT_SEEK_FLUSH_DELAY_MS, EVENT_PLAYBACK_RATES, ZMS_PLAYBACK_BADGE_MS, ZMS_STREAM_DEAD_POLLS, ZMS_STREAM_MAX_RESTARTS } from '../../lib/zmninja-ng-constants';
+import { API_REQUEST, EVENT_SEEK_FLUSH_DELAY_MS, EVENT_PLAYBACK_RATES, ZMS_PLAYBACK_BADGE_MS, ZMS_PLAYBACK_OPTIONS_OPEN_STORAGE_KEY, ZMS_STREAM_DEAD_POLLS, ZMS_STREAM_MAX_RESTARTS } from '../../lib/zmninja-ng-constants';
 import { sendDelayedCmdQuit, cancelPendingQuit } from '../../lib/zm/zms-quit';
 import { useZoomPan } from '../../hooks/useZoomPan';
 import { ZoomControls } from '../ui/zoom-controls';
@@ -66,11 +67,16 @@ interface ZmsEventPlayerProps {
   /** Pauses the stream while something covers it, such as the full-size frame
    * viewer (#272). Playback resumes on release only if it was running. */
   suspended?: boolean;
+  /** App-level fullscreen (refs #462): the picture takes the height the page
+   * gives it instead of a 16:9 box, with the transport controls kept below. */
+  fullscreen?: boolean;
   /** Shows the "ZMS playback" notice. Only true when the page fell back here
    * after MP4 playback failed: that substitution is a surprise worth naming.
    * ZMS chosen deliberately (a JPEG-only event, TV mode, the per-monitor force
    * setting) needs no notice, and the badge covers the picture (#340). */
   showNotice?: boolean;
+  /** Rendered between the picture and the controls, outside fullscreen. */
+  caption?: React.ReactNode;
 }
 
 export function ZmsEventPlayer({
@@ -92,6 +98,8 @@ export function ZmsEventPlayer({
   onRateChange,
   suspended = false,
   showNotice = false,
+  fullscreen = false,
+  caption,
 }: ZmsEventPlayerProps) {
   const { t } = useTranslation();
   const bandwidth = useBandwidthSettings();
@@ -185,6 +193,11 @@ export function ZmsEventPlayer({
   // stream zms has dropped gets a new one.
   const [connKey, setConnKey] = useState(() => Math.floor(Math.random() * 1000000).toString());
 
+  // Mounted already covered (back from a nearby event lands under the open
+  // Nearby panel): no stream until release, so none runs behind the cover
+  // only to be replaced, unquit, when release restarts it (refs #547).
+  const [deferStart, setDeferStart] = useState(suspended);
+
   // Calculate alarm frame positions for progress bar
   const alarmFramePositions = useMemo(() => {
     const positions = [];
@@ -214,7 +227,7 @@ export function ZmsEventPlayer({
   // mid-event speed change does not recompute the URL); later speed changes go
   // through CMD_VARPLAY so the img src never changes after mount.
   const zmsUrl = useMemo(() => {
-    if (!isAccessTokenFresh) return '';
+    if (!isAccessTokenFresh || deferStart) return '';
     return getEventZmsUrl(portalUrl, eventId, {
       token,
       apiUrl,
@@ -226,7 +239,7 @@ export function ZmsEventPlayer({
       minStreamingPort,
       monitorId,
     });
-  }, [portalUrl, apiUrl, eventId, connKey, token, minStreamingPort, monitorId, isAccessTokenFresh]);
+  }, [portalUrl, apiUrl, eventId, connKey, token, minStreamingPort, monitorId, isAccessTokenFresh, deferStart]);
 
   // The stream itself is an <img> load, so it never appears in the HTTP log the
   // way commands and status queries do: without this line a stream that never
@@ -464,20 +477,31 @@ export function ZmsEventPlayer({
     setIsPlaying(true);
   }, [isPlaying, sendCommand, restartStream]);
 
-  // Pause while suspended and resume on release, but only for a stream that was
-  // running: a stream the user had paused stays paused. isPlaying and sendCommand
-  // are read, not depended on, so a normal play/pause does not re-run this.
+  // Quit while suspended rather than pause: a paused zms keeps its MJPEG
+  // response open, holding one of the browser's few connections to the server
+  // (refs #547). The <img> keeps the last frame. On release a stream that was
+  // running restarts on a fresh connkey from the frame it reached; one the user
+  // had paused stays stopped, marked dead so play starts a new stream.
+  // isPlaying and sendCommand are read, not depended on, so a normal
+  // play/pause does not re-run this.
   const resumeAfterSuspendRef = useRef(false);
   useEffect(() => {
     if (suspended) {
       resumeAfterSuspendRef.current = isPlaying;
-      if (isPlaying) {
-        sendCommand(ZMS_COMMANDS.cmdPause);
-        setIsPlaying(false);
+      setIsPlaying(false);
+      streamDeadRef.current = true;
+      if (streamStartedRef.current) {
+        streamStartedRef.current = false;
+        sendCommand(ZMS_COMMANDS.cmdQuit);
       }
+    } else if (deferStart) {
+      resumeAfterSuspendRef.current = false;
+      streamDeadRef.current = false;
+      setDeferStart(false);
+      setIsPlaying(true);
     } else if (resumeAfterSuspendRef.current) {
       resumeAfterSuspendRef.current = false;
-      sendCommand(ZMS_COMMANDS.cmdPlay);
+      restartStream();
       setIsPlaying(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -590,7 +614,7 @@ export function ZmsEventPlayer({
 
   // Speed presets
   // Pinch-to-zoom and pan for ZMS image
-  const zoomPan = useZoomPan({ maxScale: 4 });
+  const zoomPan = useZoomPan();
 
   // Shared with the MP4 speed menu (EVENT_PLAYBACK_RATES). ZMS uses percentages,
   // so each multiplier maps to rate * 100.
@@ -599,19 +623,105 @@ export function ZmsEventPlayer({
     value: rate * 100,
   }));
 
+  // Transport and progress live in the controls card normally and as an
+  // overlay on the picture in fullscreen, where the full card would leave a
+  // landscape phone almost no room for the picture (refs #462).
+  const transport = (
+    <>
+      {/* Transport Controls */}
+      <div className="flex items-center justify-center gap-2">
+        {/* Jump to start */}
+        <Button
+          variant="outline"
+          size="icon"
+          onClick={goToStart}
+          disabled={currentFrame <= 1}
+          title={t('event_detail.go_to_start')}
+          data-testid="zms-go-to-start"
+        >
+          <SkipBack className="h-4 w-4" />
+        </Button>
+        {/* Seek back 5s */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={seekBack}
+          disabled={currentFrame <= 1}
+          title={t('event_detail.rewind')}
+          className="gap-1"
+          data-testid="zms-seek-back"
+        >
+          <ChevronLeft className="h-4 w-4" />
+          <span className="text-xs">{t('event_detail.seek_back')}</span>
+        </Button>
+        {/* Play/Pause */}
+        <Button
+          variant="default"
+          size="icon"
+          onClick={togglePlayPause}
+          title={isPlaying ? t('event_detail.pause') : t('event_detail.play')}
+          data-testid="zms-play-pause"
+        >
+          {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+        </Button>
+        {/* Seek forward 5s */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={seekForward}
+          disabled={currentFrame >= totalFrames}
+          title={t('event_detail.fast_forward')}
+          className="gap-1"
+          data-testid="zms-seek-forward"
+        >
+          <span className="text-xs">{t('event_detail.seek_forward')}</span>
+          <ChevronRight className="h-4 w-4" />
+        </Button>
+        {/* Jump to end */}
+        <Button
+          variant="outline"
+          size="icon"
+          onClick={goToEnd}
+          disabled={currentFrame >= totalFrames}
+          title={t('event_detail.go_to_end')}
+          data-testid="zms-go-to-end"
+        >
+          <SkipForward className="h-4 w-4" />
+        </Button>
+      </div>
+    </>
+  );
+  const progress = (
+    <>
+      {/* Progress Bar with Alarm Frames */}
+      <EventProgressBar
+        currentFrame={currentFrame}
+        totalFrames={totalFrames}
+        alarmFrames={alarmFramePositions}
+        onSeek={goToFrame}
+        duration={effectiveDuration}
+        onScrubStart={handleScrubStart}
+        onScrubEnd={handleScrubEnd}
+      />
+    </>
+  );
+
   return (
-    <div className={className}>
+    <div className={cn(className, fullscreen && 'flex flex-col h-full min-h-0 gap-3')}>
       {/* Video Display */}
       <Card
         ref={zoomPan.ref}
-        className="overflow-hidden shadow-2xl border-0 ring-1 ring-border/20 bg-black touch-none relative"
+        className={cn(
+          'overflow-hidden shadow-2xl border-0 ring-1 ring-border/20 bg-black touch-none relative',
+          fullscreen && 'flex-1 min-h-0 rounded-none shadow-none ring-0',
+        )}
       >
-        <div className="aspect-video relative bg-black">
+        <div className={cn('relative bg-black', fullscreen ? 'h-full' : 'aspect-video')} data-testid="zms-video-area">
           {/* No-video placeholder: behind the stream, only visible when image fails */}
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
             <VideoOff className="h-10 w-10 text-muted-foreground/30" />
           </div>
-          <div ref={zoomPan.innerRef} className="relative z-10">
+          <div ref={zoomPan.innerRef} className={cn('relative z-10', fullscreen && 'h-full')}>
             {/* Nothing to render until there is a URL: an <img src=""> paints
                 the browser's own broken-image glyph and alt text on top of the
                 no-video placeholder this markup already provides. */}
@@ -656,89 +766,34 @@ export function ZmsEventPlayer({
             </div>
           )}
         </div>
-        <ZoomControls zoomPan={zoomPan} className="bottom-2 left-2" />
+        <ZoomControls zoomPan={zoomPan} className={fullscreen ? 'bottom-28 left-2' : 'bottom-2 left-2'} />
+        {fullscreen && (
+          <div
+            className="absolute inset-x-0 bottom-0 z-20 space-y-2 bg-black/60 p-2 pb-[max(0.5rem,var(--sai-bottom,env(safe-area-inset-bottom)))] backdrop-blur-sm"
+            data-testid="zms-fullscreen-controls"
+          >
+            {transport}
+            {progress}
+          </div>
+        )}
       </Card>
 
+      {!fullscreen && caption}
+
       {/* Playback Controls */}
+      {!fullscreen && (<>
       <Card className="p-4 space-y-4 bg-card/95 backdrop-blur">
-        {/* Transport Controls */}
-        <div className="flex items-center justify-center gap-2">
-          {/* Jump to start */}
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={goToStart}
-            disabled={currentFrame <= 1}
-            title={t('event_detail.go_to_start')}
-            data-testid="zms-go-to-start"
-          >
-            <SkipBack className="h-4 w-4" />
-          </Button>
-          {/* Seek back 5s */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={seekBack}
-            disabled={currentFrame <= 1}
-            title={t('event_detail.rewind')}
-            className="gap-1"
-            data-testid="zms-seek-back"
-          >
-            <ChevronLeft className="h-4 w-4" />
-            <span className="text-xs">{t('event_detail.seek_back')}</span>
-          </Button>
-          {/* Play/Pause */}
-          <Button
-            variant="default"
-            size="icon"
-            onClick={togglePlayPause}
-            title={isPlaying ? t('event_detail.pause') : t('event_detail.play')}
-            data-testid="zms-play-pause"
-          >
-            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          </Button>
-          {/* Seek forward 5s */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={seekForward}
-            disabled={currentFrame >= totalFrames}
-            title={t('event_detail.fast_forward')}
-            className="gap-1"
-            data-testid="zms-seek-forward"
-          >
-            <span className="text-xs">{t('event_detail.seek_forward')}</span>
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-          {/* Jump to end */}
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={goToEnd}
-            disabled={currentFrame >= totalFrames}
-            title={t('event_detail.go_to_end')}
-            data-testid="zms-go-to-end"
-          >
-            <SkipForward className="h-4 w-4" />
-          </Button>
-        </div>
+        {transport}
+        {progress}
+      </Card>
 
-        {/* Progress Bar with Alarm Frames */}
-        <EventProgressBar
-          currentFrame={currentFrame}
-          totalFrames={totalFrames}
-          alarmFrames={alarmFramePositions}
-          onSeek={goToFrame}
-          duration={effectiveDuration}
-          onScrubStart={handleScrubStart}
-          onScrubEnd={handleScrubEnd}
-        />
-
-        {/* Speed Controls */}
-        <div className="space-y-2">
-          <label className="text-sm text-muted-foreground">
-            {t('event_detail.playback_speed')}
-          </label>
+      {/* Speed and frame jumps fold away like the frames strip below. */}
+      <CollapsibleCard
+        data-testid="zms-options-card"
+        storageKey={ZMS_PLAYBACK_OPTIONS_OPEN_STORAGE_KEY}
+        header={<span className="text-sm font-semibold">{t('event_detail.playback_options')}</span>}
+      >
+        <div className="space-y-4">
           <div className="flex gap-2 justify-center flex-wrap">
             {speedPresets.map((preset) => (
               <Button
@@ -753,75 +808,76 @@ export function ZmsEventPlayer({
               </Button>
             ))}
           </div>
-        </div>
 
-        {/* Quick Jump Buttons */}
-        {(alarmFrameId || maxScoreFrameId) && (
-          <div className="flex gap-2 justify-center flex-wrap">
-            {alarmFrameId && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={jumpToAlarmFrame}
-                className="gap-2"
-                data-testid="zms-quick-jump-alarm-frame"
-              >
-                <AlertCircle className="h-4 w-4 text-destructive" />
-                {t('event_detail.first_alarm_frame')}
-              </Button>
-            )}
-            {maxScoreFrameId && (
-              <Button
-                variant="outline"
-                size="sm"
+          {/* Quick Jump Buttons */}
+          {(alarmFrameId || maxScoreFrameId) && (
+            <div className="flex gap-2 justify-center flex-wrap">
+              {alarmFrameId && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={jumpToAlarmFrame}
+                  className="gap-2"
+                  data-testid="zms-quick-jump-alarm-frame"
+                >
+                  <AlertCircle className="h-4 w-4 text-destructive" />
+                  {t('event_detail.first_alarm_frame')}
+                </Button>
+              )}
+              {maxScoreFrameId && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={jumpToMaxScoreFrame}
+                  className="gap-2"
+                  data-testid="zms-quick-jump-max-score-frame"
+                >
+                  <AlertCircle className="h-4 w-4 text-yellow-500" />
+                  {t('event_detail.max_score_frame')}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {/* Alarm Frames Info */}
+          {alarmFrames > 0 && (
+            <div className="text-center text-sm text-muted-foreground">
+              {t('event_detail.alarm_frames_count', { count: alarmFrames, total: totalFrames })}
+            </div>
+          )}
+
+          {/* Max score frame. The first alarm frame is not shown here: the
+              event frame carousel above the player already leads with it
+              (refs #272), and the quick-jump button above still seeks to it. */}
+          {maxScoreFrameId && maxScoreFrameId !== alarmFrameId && (
+            <div>
+              <h3 className="text-sm font-semibold mb-3">{t('event_detail.max_score_frame')}</h3>
+              <button
+                type="button"
+                className="cursor-pointer hover:opacity-80 transition-opacity"
                 onClick={jumpToMaxScoreFrame}
-                className="gap-2"
-                data-testid="zms-quick-jump-max-score-frame"
+                data-testid="zms-jump-to-max-score-frame"
               >
-                <AlertCircle className="h-4 w-4 text-yellow-500" />
-                {t('event_detail.max_score_frame')}
-              </Button>
-            )}
-          </div>
-        )}
-
-        {/* Alarm Frames Info */}
-        {alarmFrames > 0 && (
-          <div className="text-center text-sm text-muted-foreground">
-            {t('event_detail.alarm_frames_count', { count: alarmFrames, total: totalFrames })}
-          </div>
-        )}
-      </Card>
-
-      {/* Max score frame. The first alarm frame is no longer shown here: the
-          event frame carousel above the player already leads with it (refs
-          #272), and the quick-jump button above still seeks to it. */}
-      {maxScoreFrameId && maxScoreFrameId !== alarmFrameId && (
-        <Card className="p-4 mt-4">
-          <h3 className="text-sm font-semibold mb-3">{t('event_detail.max_score_frame')}</h3>
-          <button
-            type="button"
-            className="cursor-pointer hover:opacity-80 transition-opacity"
-            onClick={jumpToMaxScoreFrame}
-            data-testid="zms-jump-to-max-score-frame"
-          >
-            <img
-              src={isAccessTokenFresh ? getEventImageUrl(portalUrl, eventId, parseInt(maxScoreFrameId), {
-                token,
-                width: 120,
-                apiUrl,
-                minStreamingPort,
-                monitorId,
-              }) : undefined}
-              alt={t('event_detail.max_score_frame')}
-              className="w-30 h-20 object-cover rounded border-2 border-yellow-500"
-            />
-            <p className="text-xs text-center mt-1 text-muted-foreground">
-              {t('event_detail.frame')} {maxScoreFrameId}
-            </p>
-          </button>
-        </Card>
-      )}
+                <img
+                  src={isAccessTokenFresh ? getEventImageUrl(portalUrl, eventId, parseInt(maxScoreFrameId), {
+                    token,
+                    width: 120,
+                    apiUrl,
+                    minStreamingPort,
+                    monitorId,
+                  }) : undefined}
+                  alt={t('event_detail.max_score_frame')}
+                  className="w-30 h-20 object-cover rounded border-2 border-yellow-500"
+                />
+                <p className="text-xs text-center mt-1 text-muted-foreground">
+                  {t('event_detail.frame')} {maxScoreFrameId}
+                </p>
+              </button>
+            </div>
+          )}
+        </div>
+      </CollapsibleCard>
+      </>)}
     </div>
   );
 }

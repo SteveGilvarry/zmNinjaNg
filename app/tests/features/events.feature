@@ -42,6 +42,30 @@ Feature: Event Browsing and Management
     And I press the event detail back button if I opened an event
     Then the events list scroll position should be restored if it was scrolled
 
+  # A preset populates the date fields, and editing one used to take only the
+  # first digit: the value changed precision on that keystroke and the browser
+  # dropped the segment being typed (refs #495).
+  @web
+  Scenario: Editing a date range a quick filter populated keeps every digit
+    When I select the past week quick time filter
+    And I open the events filter panel
+    And I type a month into the start date field
+    Then the start date field should hold the month I typed
+    When I move focus to the end date field
+    Then the panel should still be the one I was editing, with the end date focused
+
+  # A linked monitor records whenever its partner alarms, so people ask to keep
+  # those events out of the list. The choice belongs to the profile, not the
+  # page, so it has to survive a reload (refs #493).
+  @web
+  Scenario: Hiding linked events sticks across a reload
+    When I open the events filter panel
+    And I hide linked events
+    And I close the events filter panel
+    And I reload the current page
+    And I open the events filter panel
+    Then linked events should still be hidden
+
   @all
   Scenario: Clearing the quick time filter keeps the events list usable
     When I select the past week quick time filter
@@ -49,6 +73,17 @@ Feature: Event Browsing and Management
     When I clear the quick time filter
     Then the quick time filter clear button should be gone
     And I should see events list or empty state
+
+  # Auto-refresh on a quick range means "the past N hours from now" on every
+  # tick, not a refetch of the window from when the chip was pressed (refs #556).
+  @all
+  Scenario: Auto-refresh moves a quick range up to now
+    When I navigate to the "Settings" page
+    And I expand the "events-playback" settings section
+    And I set auto-refresh to 10 seconds
+    And I navigate to the "Events" page
+    And I select the past week quick time filter
+    Then the quick range end time should move forward on its own
 
   @all
   Scenario: Clearing a URL-driven date range keeps the monitor filter (refs #239)
@@ -61,6 +96,34 @@ Feature: Event Browsing and Management
     When I clear the quick time filter
     Then the date filter should be gone from the URL but the monitor filter should remain
     And the events list should only show events for that monitor
+
+  @all
+  Scenario: Save, load and delete an event filter preset (refs #544)
+    When I open the events filter panel
+    And I enable favorites only filter
+    And I save the event filter as preset "e2e favorites"
+    Then the event filter preset delete button should be visible
+    When I clear event filters
+    Then the favorites only filter should be off
+    And the event filter preset delete button should be gone
+    When I load the event filter preset "e2e favorites"
+    Then the favorites only filter should be on
+    And the event filter preset delete button should be visible
+    When I delete the loaded event filter preset
+    Then the event filter preset delete button should be gone
+
+  @all
+  Scenario: An event filter preset keeps a typed date range (refs #544)
+    When I open the events filter panel
+    And I set the events date range
+    And I save the event filter as preset "e2e dates"
+    And I clear event filters
+    Then the events start date field should be empty
+    When I load the event filter preset "e2e dates"
+    Then the events start date field should show "2024-01-01T00:00"
+    And the loaded event filter preset should be named "e2e dates"
+    When I delete the loaded event filter preset
+    Then the event filter preset delete button should be gone
 
   @all
   Scenario: Filter events by monitor
@@ -151,11 +214,6 @@ Feature: Event Browsing and Management
     When I download snapshot from first event in montage
     Then I should see the background task drawer if download was triggered
 
-  @web @tauri
-  Scenario: Hovering an event thumbnail in list view shows enlarged preview
-    When I hover the first event thumbnail if events exist
-    Then I should see the enlarged event thumbnail preview if hover was performed
-
   @ios-phone @android
   Scenario: Phone layout shows readable event cards
     Given the viewport is mobile size
@@ -171,6 +229,15 @@ Feature: Event Browsing and Management
     When I switch events view to montage
     Then I should see the events montage grid
     And any relative time labels in the montage read as a duration
+
+  @all
+  Scenario: Hiding thumbnail labels clears them from the grid
+    When I switch events view to montage
+    Then I should see the events montage grid
+    When I toggle the events thumbnail labels
+    Then the events montage shows no relative time labels
+    When I toggle the events thumbnail labels
+    Then any relative time labels in the montage read as a duration
 
   @all
   Scenario: Event frames carousel opens a frame full size

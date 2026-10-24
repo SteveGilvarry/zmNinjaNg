@@ -1,17 +1,18 @@
 Testing Strategy
 ================
 
-Tests are layered:
+The suite has three tiers.
 
 1. **Unit tests**: functions, stores, and components, in isolation, in Node.
-2. **Web E2E**: user journeys in a real browser against a real ZoneMinder server.
+2. **Web end-to-end (E2E) tests**: user journeys in a real browser against a
+   real ZoneMinder server.
 3. **Device E2E**: an Appium harness that drives the built app on an Android
    emulator and iOS simulators.
 
-Every test verifies what a human tester would verify: can I do the task, did
-the data change, does it survive a refresh.
+Tests assert outcomes a user would notice, such as whether a task completes,
+whether data changed, and whether the change survives a refresh.
 
-Reading One Unit Test
+Reading one unit test
 ---------------------
 
 Start with the simplest kind. ``formatEventCount`` in ``lib/utils.ts`` turns an
@@ -82,8 +83,8 @@ awaited ``user.click()``.
 ``render()`` mounts the component into that jsdom document, exactly as the app
 mounts it into a real one at startup.
 
-``screen`` queries that document. It hands back DOM nodes, not React objects.
-That is deliberate: the assertions can only see what a user could see. A test
+``screen`` queries that document. It hands back DOM nodes, not React objects,
+so the assertions can only see what a user could see. A test
 written this way keeps passing when the component is rewritten with different
 internal state, and starts failing when the button stops being clickable, which
 is the failure a user would notice.
@@ -98,12 +99,12 @@ work and flushes it asynchronously. Awaiting the click waits for the flush, so
 the assertion on the next line runs against the settled DOM rather than the DOM
 as it was mid-update. Forget the ``await`` and the test reads a stale screen.
 
-The principle behind all of it: **test behavior, not implementation**. Assert
-that clicking delete removes the monitor, not that ``handleDelete`` called
-``removeMonitor``. The second test breaks on every refactor and passes even when
-the button is unreachable.
+To test a delete button, assert that clicking it removes the monitor, rather
+than that ``handleDelete`` called ``removeMonitor``. The second assertion breaks
+when ``handleDelete`` is renamed or inlined, and passes even when the button is
+unreachable.
 
-Where Tests Live
+Where tests live
 ----------------
 
 Tests sit next to the code they cover, in a ``__tests__/`` subdirectory:
@@ -129,80 +130,97 @@ Vitest loads ``src/tests/setup.ts`` before any test file. That is where the
 Capacitor plugin mocks live, so a component that dynamically imports
 ``@capacitor/haptics`` on a native platform does not explode under Node.
 
-Mocking What the Component Depends On
--------------------------------------
+Mocking at the boundary
+---------------------------------
 
 ``MonitorCard`` reaches for a Zustand store, the current profile, React Router,
 i18next, and a child component that opens a live video stream. Rendering it
 untouched in Node would try to hit a ZoneMinder server. The test would be slow,
 would fail when the server is down, and would no longer be a unit test.
 
-``vi.mock(path, factory)`` fixes that by replacing the module. Vitest hoists
-these calls above the imports and registers the factory against the resolved
-module id. The path is relative to the *test* file, so the test's
-``'../../../stores/dashboard'`` and the component's ``'../../stores/dashboard'``
-resolve to the same module, and the component receives the object the factory
-returned. The real file is never evaluated.
+``vi.mock(path, factory)`` replaces a module. Vitest hoists these calls above
+the imports and registers the factory against the resolved module id, so the
+test's ``'../../../api/store-gates'`` and the app's ``'../api/store-gates'``
+resolve to the same module and the app receives what the factory returned.
+Always pass the factory: a bare ``vi.mock(path)`` auto-stubs at runtime while
+the import keeps the real types, and TypeScript rejects the
+``.mockReturnValue()`` you were about to write.
 
-Always pass the factory. A bare ``vi.mock('../../../stores/profile')`` asks
-Vitest to auto-stub the module at runtime, but the import keeps the real
-module's types, so TypeScript rejects the ``.mockReturnValue()`` call you were
-about to write.
+The testing playbook fixes what to mock. The boundary is ``api/*`` (the HTTP
+client and the functions that call it), platform plugins (``setup.ts`` already
+mocks Capacitor), third-party modules such as React Router, i18next and toast,
+and a heavy leaf child that would open a stream or a canvas. The stores,
+hooks, services and components in between run for real.
 
-Mocking a store
-~~~~~~~~~~~~~~~
+In production ``useShallow`` wraps a selector and compares its result field by field; a
+selector that mints a fresh array or object on every call defeats that and the
+component re-renders forever through ``useSyncExternalStore``. A test that
+stubs the store, or stubs ``useShallow`` to the identity function, sees a clean
+pass. Seven test files in this repository carried exactly that stub; against
+the real store three of them looped with "Maximum update depth exceeded", and
+the quality ratchet now fails any file that reintroduces it. The quality
+ratchet (``app/scripts/quality-ratchet.mjs``) is a gate that counts known-bad
+test patterns and fails when a count grows; :doc:`14-agent-development-model`
+describes it.
 
-A Zustand store is called as a hook with a selector function, and the store
-hands the selector its current state (see :doc:`03-state-management-zustand`).
-A mock only has to be a function of the same shape, so the factory returns one
-that calls the selector against a literal:
+Seeding the real stores
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``src/tests/profile-fixture.ts`` is the one way to do it. Two hoisted
+one-liners swap the boundary for fakes; ``seedProfiles`` fills the real
+profile, settings and auth stores; ``installApiClient`` scripts the responses
+the real session registry's client will return. An unscripted request rejects,
+so a test cannot pass on a request nobody scripted.
 
 .. code:: tsx
 
    // src/components/dashboard/__tests__/DashboardConfig.test.tsx, trimmed
-   // (the real file also mocks stores/profile the same way; that mock is
-   // where the 'profile-1' asserted below comes from)
-   const addWidget = vi.fn();
+   vi.mock('../../../api/store-gates', () => import('../../../tests/fake-store-gates'));
+   vi.mock('../../../lib/security/secureStorage', () => import('../../../tests/fake-secure-storage'));
 
-   vi.mock('../../../stores/dashboard', () => ({
-     useDashboardStore: (selector: (state: { addWidget: typeof addWidget }) => unknown) =>
-       selector({ addWidget }),
-   }));
+   import { seedProfiles, resetProfileFixture, fakeApiClient } from '../../../tests/profile-fixture';
+   import { installApiClient, resetFakeStoreGates } from '../../../tests/fake-store-gates';
+   import { useDashboardStore } from '../../../stores/dashboard';
 
-   vi.mock('zustand/react/shallow', () => ({
-     useShallow: (fn: unknown) => fn,
-   }));
+   beforeEach(() => {
+     seedProfiles(['profile-1']);
+     installApiClient(asProfileId('profile-1'), fakeApiClient({
+       '/monitors.json': monitorList(['Front Door', 'Back Door']),
+     }));
+   });
+   afterEach(() => { resetProfileFixture(); resetFakeStoreGates(); });
 
-``useShallow`` is stubbed to the identity function because in production it
-wraps a selector to compare results field by field, and the mock store has no
-subscription machinery for it to guard.
-
-The test then asserts on ``addWidget``, which is the behavior a user gets.
-(This file uses the older synchronous ``fireEvent`` instead of the awaited
-``userEvent`` shown earlier; both flush the re-render before the next line,
-``userEvent`` just simulates the browser more faithfully.)
+The test then asserts on the store, which is where a user's click ends up.
+There is no ``addWidget`` spy. The real action ran, and the widget is either
+in the real store or it is not.
 
 .. code:: tsx
 
-   it('adds a monitor widget when a monitor is selected', () => {
-     render(<DashboardConfig />);
+   it('adds a monitor widget when a monitor is selected', async () => {
+     renderConfig(); // DashboardConfig inside a QueryClientProvider
 
      fireEvent.click(screen.getByTestId('add-widget-trigger'));
-     fireEvent.click(screen.getByTestId('monitor-checkbox-1'));
+     fireEvent.click(await screen.findByTestId('monitor-checkbox-1'));
      fireEvent.change(screen.getByTestId('widget-title-input'), {
        target: { value: 'My Monitor' },
      });
      fireEvent.click(screen.getByTestId('widget-add-button'));
 
-     expect(addWidget).toHaveBeenCalledWith(
-       'profile-1',
-       expect.objectContaining({
-         type: 'monitor',
-         title: 'My Monitor',
-         settings: { monitorIds: ['1'], feedFit: 'contain' },
-       })
-     );
+     const widgets = useDashboardStore.getState().widgets['profile-1'];
+     expect(widgets).toHaveLength(1);
+     expect(widgets[0]).toMatchObject({
+       type: 'monitor',
+       title: 'My Monitor',
+       settings: { monitorIds: ['1'], feedFit: 'contain' },
+     });
    });
+
+``toBeInTheDocument()`` says an element
+rendered and nothing about what it shows; the quality ratchet counts those
+too. The first file converted this way found a real bug: "the progress bar
+exists" became "the bar reports 40%", and it did not, because ``Progress``
+never forwarded ``value`` to ``@radix-ui/react-progress``, the unstyled Radix
+UI component it wraps.
 
 Mocking React Query
 ~~~~~~~~~~~~~~~~~~~
@@ -224,12 +242,12 @@ with a function that returns the cache entry you want the component to see:
    }));
 
 Return ``{ data: undefined, isLoading: true }`` from the same factory to test
-the loading branch, and an ``error`` to test the error wall.
+the loading branch, and an ``error`` to test the ``ErrorBanner`` error state.
 
 Mocking a streaming hook
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-``useMonitorStream`` opens an MJPEG connection. ``LiveMonitorPlayer.test.tsx``
+``useMonitorStream`` opens a Motion JPEG (MJPEG) connection. ``LiveMonitorPlayer.test.tsx``
 swaps it for a plain object, which lets the test drive stream errors and
 connection-key changes by hand:
 
@@ -253,7 +271,7 @@ connection-key changes by hand:
 ``LiveMonitorPlayer`` child down to a ``<div data-testid="video-player">``.
 Mock at whichever boundary keeps the component's own behavior under test.
 
-Testing a Store Directly
+Testing a store directly
 ------------------------
 
 A Zustand store is a plain object outside React, so it needs no ``render()``.
@@ -287,11 +305,10 @@ the state afterwards. From ``src/stores/__tests__/monitors.test.ts``:
      });
    });
 
-The ``beforeEach`` reset matters because the store module is imported once per
-test file and its state survives between ``it`` blocks. Without the reset, test
-order decides the result.
+The store module is imported once per test file and its state survives between
+``it`` blocks. Without the ``beforeEach`` reset, test order decides the result.
 
-Running Unit Tests
+Running unit tests
 ------------------
 
 All commands run from ``app/``.
@@ -310,15 +327,15 @@ The commands above are what that sequence runs for the unit tier.
 Coverage
 ~~~~~~~~
 
-``app/vitest.config.ts`` sets one threshold for the whole suite: **60%** for
-lines, functions, branches, and statements, using the v8 provider. Drop below
-any of them and ``npm test -- --coverage`` fails. ``src/tests/``, config files,
-and mock data are excluded from the measurement.
+``npm test -- --coverage`` prints a report with the v8 provider.
+``src/tests/``, config files, and mock data are excluded from the measurement.
+The report is information, not a gate: no pull request check runs it, and the
+60% thresholds the config once carried were removed in September 2026 because
+nothing enforced them. Test quality is judged by what the suite would catch,
+through the proven-red job and the mutation smoke in CI (see
+:doc:`14-agent-development-model`), not by a coverage percentage.
 
-There is no per-directory target. Raise the four numbers in the ``thresholds``
-block of ``app/vitest.config.ts`` rather than adding a rule here.
-
-End-to-End Tests
+End-to-end tests
 ----------------
 
 E2E tests drive the real app in a real browser against a real ZoneMinder
@@ -347,10 +364,10 @@ the feature files at run time (``bddgen``, in the ``test:e2e`` script).
    ├── platforms.config.defaults.ts  # simulator names, ports, timeouts
    └── platforms.config.local.ts     # local overrides (gitignored)
 
-Feature Files
+Feature files
 ~~~~~~~~~~~~~
 
-Each scenario is one user goal, not one element:
+Each scenario covers one user goal:
 
 .. code:: gherkin
 
@@ -384,11 +401,11 @@ the set. Today the Playwright config defines a single ``chromium`` project and
 no runner filters on tags, so the tags document intent rather than select a
 device.
 
-Step Definitions
+Step definitions
 ~~~~~~~~~~~~~~~~
 
 Steps live in per-screen files under ``tests/steps/`` and use Playwright's
-``page`` fixture directly. There is no driver abstraction layer.
+``page`` fixture directly.
 
 .. code:: ts
 
@@ -415,7 +432,7 @@ outright. Calls that predate the rule still sit in several step files, so
 copying a neighbouring step is not a safe way to learn the convention.
 
 Selectors come from ``data-testid``, never from visible text. Text is
-translated into five languages, so ``getByText('Delete')`` fails the moment the
+translated into seven languages, so ``getByText('Delete')`` fails the moment the
 locale changes, and it is not unique. Every interactive element gets one:
 
 .. code:: tsx
@@ -424,15 +441,14 @@ locale changes, and it is not unique. Every interactive element gets one:
      {t('common.delete')}
    </Button>
 
-Capability Guards
+Capability guards
 ^^^^^^^^^^^^^^^^^
 
-Gate on capability, never on the UI under test. Some features exist only when
-the server or device supports them: PTZ controls render only for a controllable
-monitor. The tempting guard is to check whether the panel is on screen and skip
-if not. That guard is self-defeating: if the panel regresses and stops
-rendering, the guard goes false and every assertion below it silently no-ops.
-The test turns green precisely when the feature breaks.
+Pan-tilt-zoom (PTZ) controls render only for a controllable monitor, and other
+features likewise exist only when the server or device supports them. The
+tempting guard is to check whether the panel is on screen and skip if not. If
+the panel regresses and stops rendering, the guard goes false and every assertion below it silently no-ops,
+so the test passes when the feature breaks.
 
 The testing playbook requires the capability to come from an independent
 source, API or fixture data. ``tests/steps/ptz.steps.ts`` asks ZoneMinder:
@@ -467,7 +483,7 @@ A ``Then`` step may still skip when an earlier step legitimately did nothing,
 for example a server with zero events. The skip condition must be data
 (``eventCount === 0``), never a swallowed locator failure.
 
-Running E2E Tests
+Running E2E tests
 -----------------
 
 .. list-table::
@@ -500,7 +516,7 @@ Server credentials come from ``app/.env``:
    ZM_USER_1=admin
    ZM_PASSWORD_1=password
 
-Device Tests
+Device tests
 ------------
 
 Device tests are manual-invoke-only. Only the web suite runs in the automated
@@ -553,7 +569,7 @@ capture screenshots against an already-synced app, skip the sync:
    npm run test:screenshots:ios-phone
    npm run test:screenshots:ios-tablet
 
-Visual Baselines
+Visual baselines
 ~~~~~~~~~~~~~~~~
 
 There are none. Nothing in this repo diffs a screenshot against a baseline: the
@@ -561,10 +577,9 @@ device harness captures PNGs and stops there, and no step, helper, or npm
 script performs a pixel comparison. The one layout assertion that does run is
 ``Then no element should overflow the viewport horizontally`` in
 ``tests/steps/platform.steps.ts``, which walks the DOM for elements extending
-past ``window.innerWidth`` outside a scroll container. Screenshots are for a
-human to look at.
+past ``window.innerWidth`` outside a scroll container.
 
-Device Setup
+Device setup
 ------------
 
 Prerequisites
@@ -643,7 +658,7 @@ runtime, both simulators, the Android SDK, the AVD, ``adb``, Appium, both
 drivers, port 4723, and whether you have a local config override. Each failure
 prints its own fix.
 
-Platform Config
+Platform config
 ~~~~~~~~~~~~~~~
 
 ``tests/platforms.config.defaults.ts`` holds:
@@ -671,11 +686,11 @@ Finding the exact names your machine uses:
    xcrun simctl list devices     # iOS
    emulator -list-avds           # Android
 
-Debugging Tests
+Debugging tests
 ---------------
 
-``screen.debug()`` pretty-prints the current jsdom document, which is the
-fastest way to find out why a query matched nothing:
+``screen.debug()`` pretty-prints the current jsdom document, which is a
+quick way to find out why a query matched nothing:
 
 .. code:: tsx
 

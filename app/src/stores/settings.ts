@@ -1,3 +1,4 @@
+import { clampAutoRefreshSeconds } from '../lib/event/auto-refresh';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Layout, Layouts } from 'react-grid-layout';
@@ -8,7 +9,9 @@ import {
   API_REQUEST,
   ASSISTANT,
   DEFAULT_EVENT_PLAYBACK_RATE,
+  EVENT_CONTEXT,
   LIVE_ACTIVITY,
+  MONITOR_PAGING,
   MONTAGE_GRID,
   NOTIFICATIONS_SERVICE,
   STORAGE_KEYS,
@@ -17,10 +20,14 @@ import type { AssistantBackend } from '../lib/assistant/types';
 import type { DateFormatPreset, TimeFormatPreset } from '../lib/format-date-time';
 import type { ThumbnailFallbackType, ThumbnailFallbackEntry } from '../lib/event/thumbnail-chain';
 import type { ProfileId } from '../api/types';
+import { START_SCREENS, START_SCREEN_LAST_USED } from '../lib/navigation';
 import {
   ALL_MODE_STREAM_TUNING_VALUES,
   coerceAllModePerformance,
+  coerceEventContext,
+  DEFAULT_EVENT_CONTEXT,
   type AllModeStreamTuning,
+  type EventContextSettings,
 } from './settings-coercion';
 
 export type ViewMode = 'snapshot' | 'streaming';
@@ -44,6 +51,8 @@ export const ALL_MODE_NOTIFICATIONS_VALUES: readonly AllModeNotifications[] = ['
 // this store (refs #281). Re-exported for the existing callers.
 export type { AllModeStreamTuning };
 export { ALL_MODE_STREAM_TUNING_VALUES };
+export type { EventContextSettings };
+export { DEFAULT_EVENT_CONTEXT };
 export type { DateFormatPreset, TimeFormatPreset };
 export type { ThumbnailFallbackType, ThumbnailFallbackEntry };
 
@@ -59,6 +68,8 @@ export interface HoverPreviewSettings {
   assistant: boolean;
   /** Alarm tiles on Live Activity. */
   liveActivity: boolean;
+  /** Rows in the "around this event" panel (refs #494). */
+  eventContext: boolean;
 }
 
 export const DEFAULT_HOVER_PREVIEW: HoverPreviewSettings = {
@@ -74,6 +85,7 @@ export const DEFAULT_HOVER_PREVIEW: HoverPreviewSettings = {
   // size, so a hover preview opens a second connection for a bigger copy of
   // what is on screen. Worth having on a wall of small tiles, not by default.
   liveActivity: false,
+  eventContext: true,
 };
 
 /** ZMS rate parameter (percentage). 100 = 1x real time. */
@@ -126,8 +138,23 @@ export const DEFAULT_EVENT_MONTAGE_GROUP_LAYOUT: EventMontageGroupLayout = {
   gridCols: 2,
 };
 
+/** Events list treatment of ZoneMinder's linked recordings (refs #493). */
+export type LinkedEventFilter = 'all' | 'only' | 'hide';
+
+export interface EventFilterPreset {
+  name: string;
+  filters: ProfileSettings['eventsPageFilters'];
+}
+
 export interface ProfileSettings {
   viewMode: ViewMode;
+  /**
+   * Set once viewMode has been chosen, by the user's toggle or by
+   * bootstrapViewMode. Deliberately absent from DEFAULT_SETTINGS: any write
+   * to a fresh bucket copies the defaults in, so viewMode itself can never
+   * tell "chosen" from "defaulted" (refs #385).
+   */
+  viewModeChosen?: boolean;
   displayMode: DisplayMode;
   theme: ThemePreference;
   logLevel: LogLevel;
@@ -135,11 +162,12 @@ export interface ProfileSettings {
   streamMaxFps: number; // Max FPS for live streams
   streamScale: number; // Scale percentage for live streams (1-100)
   defaultEventLimit: number; // Default number of events to fetch when no filters applied
+  /** Events and Timeline refetch every this many seconds; 0 is off. */
+  eventsAutoRefreshSeconds: number;
   /** Number of recent events shown under the live view on the monitor detail page. */
   monitorDetailRecentEventsCount: number;
   /** Monitor IDs whose recent-events list is collapsed/hidden on the detail page. */
   monitorDetailRecentEventsHidden: string[];
-  dashboardRefreshInterval: number; // in seconds, for dashboard widgets (events/timeline)
   // Per-group live montage layout state. Key = group ID or ALL_GROUPS_KEY.
   montageByGroup: Record<string, MontageGroupLayout>;
   // Per-group event montage state (column count). Key = group ID or ALL_GROUPS_KEY.
@@ -157,6 +185,11 @@ export interface ProfileSettings {
    *  null = every profile in scope (default). Stored under the active
    *  aggregate's own settings bucket. */
   eventsServerFilter: ProfileId[] | null;
+  /** Aggregate only: section the Events list and grid by owning server instead
+   *  of one time-ordered stream. Its own key rather than a shared one with
+   *  `monitorsGroupByServer`: the two surfaces are toggled independently.
+   *  Stored under the active aggregate's own settings bucket. */
+  eventsGroupByServer: boolean;
   /** Aggregating only: 'live' runs every scope profile's connection and
    *  shows toasts/sound; 'muted' keeps every connection running but
    *  suppresses toasts/sound (badge counts and history still update); 'off'
@@ -206,11 +239,32 @@ export interface ProfileSettings {
    *  allowed, never to which tiles exist. Stored under the ALL settings
    *  bucket (refs #337). */
   allModeViewportGating: boolean;
+  /** How many monitors the Montage and the Monitors screen show at once, as
+   *  pages you step through. 0 is off: one page holding every monitor, which
+   *  is what the app did before this existed. A browser opens six connections
+   *  to one host, so a wall of cameras queues most of its requests behind each
+   *  other and the visible feeds stay blank; a page small enough to fit the
+   *  connections is the bound that fixes it, and unlike anything based on
+   *  scroll position it does not depend on where a tile sits (refs #507). */
+  monitorsPerPage: number;
   monitorGridCols: number; // Grid columns for Monitors page grid view
   monitorDetailFeedFit: MonitorFeedFit; // Object-fit for monitor detail feed
-  eventsThumbnailFit: MonitorFeedFit; // Object-fit for event thumbnails
+  eventsThumbnailLabels: boolean; // Labels drawn over event thumbnails (refs #525)
   monitorDetailCycleSeconds: number; // Auto-cycle interval for single monitor view (0 = off)
+  /** Open the Monitor Detail page maximized for every monitor ("Open live view
+   *  in fullscreen" under Settings > Live Streaming). `fullscreenMonitorIds`
+   *  is the per-monitor form (refs #462, #463). */
+  monitorDetailFullscreen: boolean;
+  /** Skip monitors with nothing to show when stepping through live view with
+   *  swipe, prev/next or auto-cycle. A monitor whose capture is off, or whose
+   *  daemon reports no frames, has no stream to stop on (refs #527). On-demand
+   *  monitors stay in the rotation: they only start capturing once viewed. */
+  skipOfflineMonitors: boolean;
   insomnia: boolean; // Global: Keep screen awake across all pages
+  /** Add fullscreen when a phone or tablet turns sideways, on top of
+   *  `monitorDetailFullscreen` / `eventPlaybackFullscreen`. Selection-scoped
+   *  (refs #536). */
+  landscapeFullscreen: boolean;
   monitorDetailInsomnia: boolean; // @deprecated - use global insomnia instead
   montageInsomnia: boolean; // @deprecated - use global insomnia instead
   eventMontageFilters: {
@@ -228,9 +282,21 @@ export interface ProfileSettings {
     archivedOnly: boolean;
     onlyDetectedObjects: boolean;
     activeQuickRange: number | null;
+    /** Linked recordings: show every event, only the linked ones, or none of
+     *  them (refs #493). Read with a `?? 'all'` fallback, like archivedOnly:
+     *  a bucket persisted before this key existed has no value for it, and
+     *  this object is spread rather than deep-merged. */
+    linkedFilter: LinkedEventFilter;
   };
+  /** Named snapshots of `eventsPageFilters` (refs #544). */
+  eventFilterPresets: EventFilterPreset[];
+  /** Name of the preset last loaded or saved, '' when none is. */
+  activeEventFilterPreset: string;
   disableLogRedaction: boolean;
   lastRoute: string; // Last visited route for this profile
+  // Screen the app opens on for this profile: a path from START_SCREENS, or
+  // START_SCREEN_LAST_USED to reopen whatever lastRoute remembers.
+  startScreen: string;
   // Streaming method: 'auto' tries WebRTC/MSE/HLS for Go2RTC-enabled monitors, 'mjpeg' forces MJPEG for all
   streamingMethod: StreamingMethod;
   // Which protocols to try for WebRTC streaming (video-rtc runs them in parallel)
@@ -288,6 +354,20 @@ export interface ProfileSettings {
   // Event playback speed multiplier (one of EVENT_PLAYBACK_RATES). Honored by
   // both the MP4 and ZMS players and reused across a continuous run.
   eventPlaybackRate: number;
+  /** Whether the MP4 event player starts muted. Flipping the player's own
+   *  volume control updates this, so the choice carries to every later event
+   *  on the profile (refs #463). ZMS playback has no audio. */
+  eventPlaybackMuted: boolean;
+  /** Whether the MP4 event player opens fullscreen. Set by "Open events in
+   *  fullscreen" under Settings > Playback, and nowhere else: entering
+   *  fullscreen on the player is a session change (refs #462, #463, #476). */
+  eventPlaybackFullscreen: boolean;
+  /** "Around this event": the window either side of an anchor, and which
+   *  cameras the window covers. Written by the panel's own controls, so the
+   *  last answer becomes the next default (refs #494). */
+  eventContext: EventContextSettings;
+  /** How many nearby events Replay shows, one of `EVENT_CONTEXT.replayTileChoices` (refs #534). */
+  eventContextReplayTiles: number;
   // Desktop sidebar width in pixels (60–320, persisted across sessions)
   sidebarWidth: number;
   // TV mode: enables D-pad navigation and larger UI
@@ -306,6 +386,14 @@ export interface ProfileSettings {
    *  request and an error toast on every visit. Listing the monitor here skips
    *  the MP4 attempt entirely. App-local, not a ZoneMinder monitor field. */
   forceZmsMonitorIds: string[];
+  /** Go2RTC monitors the user unmuted on a live tile. Tiles start muted so
+   *  a grid does not open as a cacophony; listing a monitor here restores
+   *  its last choice across remounts (refs #463). */
+  unmutedMonitorIds: string[];
+  /** Monitors whose detail page opens fullscreen. Set by "Open in fullscreen"
+   *  in the monitor's settings dialog, and nowhere else: maximizing the page
+   *  is a session change (refs #462, #463, #476). */
+  fullscreenMonitorIds: string[];
   // Force-disable multi-port streaming. When true, the app ignores the server's
   // ZM_MIN_STREAMING_PORT and uses the portal's default port for all streams.
   // Default false = auto (use the server config when present).
@@ -328,6 +416,8 @@ export interface ProfileSettings {
    * to ask again on each visit.
    */
   showScrollPad: boolean;
+  /** Whether a page taller than the screen shows the "more below" chevron. */
+  showMoreBelowCue: boolean;
   // Playback speed for event hover/longpress preview (ZMS rate percentage).
   // Only affects EventZmsHoverPlayer; live monitor previews are real-time.
   hoverPreviewPlaybackRate: HoverPreviewPlaybackRate;
@@ -400,9 +490,9 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   streamMaxFps: 10,
   streamScale: 50,
   defaultEventLimit: 100,
+  eventsAutoRefreshSeconds: 0,
   monitorDetailRecentEventsCount: 20,
   monitorDetailRecentEventsHidden: [],
-  dashboardRefreshInterval: 30,
   montageByGroup: {},
   eventMontageByGroup: {},
   montageIsFullscreen: false,
@@ -413,6 +503,7 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   monitorsViewMode: 'list' as const,
   monitorsGroupByServer: false,
   eventsServerFilter: null,
+  eventsGroupByServer: false,
   allModeNotifications: 'live',
   allModeViewMode: 'per-server',
   // Each All-mode guardrail starts at the value its consumer used to hardcode,
@@ -428,11 +519,16 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   allModePauseHidden: false,
   allModeIdleMinutes: 0,
   allModeViewportGating: false,
+  monitorsPerPage: 0,
   monitorGridCols: 2,
   monitorDetailFeedFit: 'contain',
-  eventsThumbnailFit: 'contain',
+  eventsThumbnailLabels: true,
   monitorDetailCycleSeconds: 0,
+  monitorDetailFullscreen: false,
+  // On by default: zmNinja 1.6 stepped through live monitors only (refs #527)
+  skipOfflineMonitors: true,
   insomnia: false,
+  landscapeFullscreen: true,
   monitorDetailInsomnia: false,
   montageInsomnia: false,
   eventMontageFilters: {
@@ -450,9 +546,13 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
     archivedOnly: false,
     onlyDetectedObjects: false,
     activeQuickRange: null,
+    linkedFilter: 'all',
   },
+  eventFilterPresets: [],
+  activeEventFilterPreset: '',
   disableLogRedaction: false,
   lastRoute: '/monitors',
+  startScreen: START_SCREEN_LAST_USED,
   // Auto mode: use WebRTC/MSE/HLS for Go2RTC-enabled monitors, MJPEG for others
   streamingMethod: 'auto',
   // Default: try all protocols (video-rtc runs them in parallel, first to produce video wins)
@@ -491,12 +591,18 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   eventVideoAutoplay: true,
   eventContinuousPlay: false,
   eventPlaybackRate: DEFAULT_EVENT_PLAYBACK_RATE,
+  eventPlaybackMuted: true,
+  eventPlaybackFullscreen: false,
+  eventContext: DEFAULT_EVENT_CONTEXT,
+  eventContextReplayTiles: EVENT_CONTEXT.defaultReplayTiles,
   sidebarWidth: 256,
   tvMode: false,
   showProtocolLabel: true,
   showAnalysisFrames: false,
   monitorStreamingOverrides: {},
   forceZmsMonitorIds: [],
+  unmutedMonitorIds: [],
+  fullscreenMonitorIds: [],
   // Auto by default: honor the server's ZM_MIN_STREAMING_PORT when present
   forceDisableMultiPort: false,
   apiTimeoutSeconds: API_REQUEST.defaultTimeoutSeconds,
@@ -504,6 +610,7 @@ export const DEFAULT_SETTINGS: ProfileSettings = {
   thumbnailFallbackChain: DEFAULT_THUMBNAIL_FALLBACK_CHAIN,
   hoverPreview: DEFAULT_HOVER_PREVIEW,
   showScrollPad: false,
+  showMoreBelowCue: true,
   hoverPreviewPlaybackRate: DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE,
   assistantEnabled: false,
   // Off by default: the assistant already answers from the command palette and
@@ -547,17 +654,40 @@ export function mergeProfileSettings(raw: Partial<ProfileSettings> | undefined):
   } else if (!ALL_MODE_NOTIFICATIONS_VALUES.includes(merged.allModeNotifications)) {
     merged.allModeNotifications = 'live';
   }
+  // A screen since removed from the picker, or a hand-edited blob, would open
+  // the app on a route that renders nothing.
+  if (
+    merged.startScreen !== START_SCREEN_LAST_USED &&
+    !START_SCREENS.some((screen) => screen.path === merged.startScreen)
+  ) {
+    merged.startScreen = START_SCREEN_LAST_USED;
+  }
+  // A hand-edited blob, or a future picker offering a value this build does not,
+  // must not page the montage into fractional or negative pages. A plain number
+  // is clamped in place: rebuilding a nested object here would hand every
+  // `useShallow` reader a new identity on each merge (Settings contract).
+  if (!Number.isInteger(merged.monitorsPerPage) || merged.monitorsPerPage < 0) {
+    merged.monitorsPerPage = DEFAULT_SETTINGS.monitorsPerPage;
+  } else if (merged.monitorsPerPage > MONITOR_PAGING.maxPageSize) {
+    merged.monitorsPerPage = MONITOR_PAGING.maxPageSize;
+  }
+  if (!(EVENT_CONTEXT.replayTileChoices as readonly unknown[]).includes(merged.eventContextReplayTiles)) {
+    merged.eventContextReplayTiles = DEFAULT_SETTINGS.eventContextReplayTiles;
+  }
+  merged.eventsAutoRefreshSeconds = clampAutoRefreshSeconds(merged.eventsAutoRefreshSeconds);
   coerceAllModePerformance(merged, DEFAULT_SETTINGS);
+  coerceEventContext(merged, DEFAULT_SETTINGS);
   return merged;
 }
 
 /**
  * Persisted shape version. BUMP THIS whenever `ASSISTANT.retiredModelIds`
- * gains an entry: zustand only calls `migrate` when the stored version is below
- * this number, so a retirement added without a bump never reaches anyone who
- * already ran the app.
+ * gains an entry, or `HoverPreviewSettings` or `EventContextSettings` gains a
+ * key: zustand only calls `migrate` when the stored version is below this
+ * number, so a change added without a bump never reaches anyone who already
+ * ran the app.
  */
-export const SETTINGS_VERSION = 10;
+export const SETTINGS_VERSION = 12;
 
 /**
  * Migrate persisted settings:
@@ -572,7 +702,30 @@ export const SETTINGS_VERSION = 10;
  */
 export function migrateSettings(persistedState: unknown, version: number): unknown {
   const state = version >= 1 ? persistedState : migrateV0ToV1(persistedState);
-  return moveNativeOffOnDevice(fillHoverPreviewSurfaces(normalizeRetiredModelIds(state)));
+  return moveNativeOffOnDevice(
+    fillEventContextKeys(fillHoverPreviewSurfaces(normalizeRetiredModelIds(state)))
+  );
+}
+
+/** Fills `eventContext` keys added after a profile was last written, so a
+ *  later addition starts at its default instead of the merge repairing it on
+ *  every read. Same shape and the same reasoning as `fillHoverPreviewSurfaces`
+ *  above; profiles that never opened the panel have no `eventContext` and get
+ *  the default from `mergeProfileSettings` as before. Refs #494. */
+function fillEventContextKeys(persistedState: unknown): unknown {
+  const state = (persistedState ?? {}) as { profileSettings?: Record<string, unknown> };
+  if (!state.profileSettings) return persistedState;
+
+  const migrated: Record<string, unknown> = {};
+  for (const [profileId, raw] of Object.entries(state.profileSettings)) {
+    const s = (raw ?? {}) as Record<string, unknown>;
+    const stored = s.eventContext;
+    migrated[profileId] =
+      stored && typeof stored === 'object'
+        ? { ...s, eventContext: { ...DEFAULT_EVENT_CONTEXT, ...stored } }
+        : s;
+  }
+  return { ...state, profileSettings: migrated };
 }
 
 /** Fills `hoverPreview` keys added after a profile was last written, so a new

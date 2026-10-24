@@ -4,15 +4,22 @@
  * Basic tests for the MontageMonitor component
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+
+vi.mock('../../../api/store-gates', () => import('../../../tests/fake-store-gates'));
+vi.mock('../../../lib/security/secureStorage', () => import('../../../tests/fake-secure-storage'));
+
 import { MontageMonitor } from '../MontageMonitor';
 import type { Monitor, MonitorStatus, Profile } from '../../../api/types';
 import { asProfileId } from '../../../api/types';
 import { useMonitorStore } from '../../../stores/monitors';
-import { useSettingsStore, DEFAULT_SETTINGS } from '../../../stores/settings';
+import { useSettingsStore } from '../../../stores/settings';
 import { useMonitorSeenStore } from '../../../stores/monitorSeen';
+import { useNotificationStore } from '../../../stores/notifications';
+import { seedProfiles, resetProfileFixture, makeProfile } from '../../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../../tests/fake-store-gates';
 
 // Mock dependencies
 vi.mock('react-i18next', () => ({
@@ -27,14 +34,6 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => mockRouterNavigate,
 }));
 
-// useOpenMonitorEvents (used by the Events button) reads the profile through
-// this hook independently of the `currentProfile` prop MontageMonitor takes.
-vi.mock('../../../hooks/useCurrentProfile', () => ({
-  useCurrentProfile: () => ({
-    currentProfile: { id: 'profile-1', portalUrl: 'https://test', cgiUrl: 'https://test/cgi', apiUrl: 'https://test/api' },
-    settings: {},
-  }),
-}));
 
 vi.mock('sonner', () => ({
   toast: {
@@ -51,19 +50,10 @@ vi.mock('../../../services/download', () => ({
   downloadSnapshotFromElement: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock('../../../lib/logger', () => ({
-  log: {
-    montageMonitor: vi.fn(),
-    videoPlayer: vi.fn(),
-    monitor: vi.fn(),
-  },
-  LogLevel: {
-    DEBUG: 0,
-    INFO: 1,
-    WARN: 2,
-    ERROR: 3,
-  },
-}));
+vi.mock('../../../lib/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/logger')>();
+  return { ...actual, log: { ...actual.log, montageMonitor: vi.fn(), videoPlayer: vi.fn(), monitor: vi.fn() } };
+});
 
 vi.mock('../../../lib/monitor/monitor-rotation', () => ({
   getMonitorAspectRatio: (width: number, height: number) =>
@@ -77,16 +67,19 @@ vi.mock('../LiveMonitorPlayer', () => ({
     reduceStream,
     paused,
     forceViewMode,
+    muted,
   }: {
     reduceStream?: boolean;
     paused?: boolean;
     forceViewMode?: string;
+    muted?: boolean;
   }) => (
     <div
       data-testid="video-player"
       data-reduce-stream={String(reduceStream ?? false)}
       data-paused={String(paused ?? false)}
       data-force-view-mode={forceViewMode ?? 'none'}
+      data-muted={String(muted ?? true)}
     >
       Mock LiveMonitorPlayer
     </div>
@@ -101,34 +94,6 @@ vi.mock('../../../hooks/useServerUrls', () => ({
     isMultiServer: false,
   }),
 }));
-
-// Partial: the hover preview this component can now wrap its player in pulls
-// in the stream lifecycle, which registers its resolver against this module on
-// import. A hand-listed mock drops that export and the whole file fails to
-// load rather than any one test failing.
-// The hover preview this component can now wrap its player in pulls in the
-// stream lifecycle, which registers a resolver against this module and
-// subscribes to the store. Keep the hand-written selector shape the tests
-// rely on, and add what the new import path needs.
-vi.mock('../../../stores/auth', () => {
-  const useAuthStore = Object.assign(
-    (selector: (state: { version: string }) => unknown) => selector({ version: '1.38.0' }),
-    { subscribe: () => () => {}, getState: () => ({ version: '1.38.0' }) },
-  );
-  return {
-    useAuthStore,
-    useAuthSlice: () => ({ version: '1.38.0' }),
-    registerAuthClientResolver: () => {},
-  };
-});
-
-vi.mock('../../../stores/notifications', () => {
-  const state = { profileEvents: {} };
-  const store = (selector: (s: typeof state) => unknown) => selector(state);
-  store.getState = () => state;
-  store.subscribe = () => () => {};
-  return { useNotificationStore: store };
-});
 
 describe('MontageMonitor', () => {
   const mockMonitor: Monitor = {
@@ -175,21 +140,21 @@ describe('MontageMonitor', () => {
       }),
     });
 
-    useSettingsStore.setState({
-      profileSettings: {
-        'profile-1': {
-          ...DEFAULT_SETTINGS,
-          viewMode: 'streaming',
-          streamScale: 50,
-          streamMaxFps: 5,
-        },
-      },
+    seedProfiles([makeProfile('profile-1')], {
+      settings: { 'profile-1': { viewMode: 'streaming', streamScale: 50, streamMaxFps: 5 } },
     });
 
     useMonitorSeenStore.setState({ profileWatermarks: {} });
+    useNotificationStore.setState({ profileEvents: {} });
     mockRouterNavigate.mockClear();
 
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
+    useNotificationStore.setState({ profileEvents: {} });
   });
 
   it('renders monitor name and status', async () => {
@@ -553,4 +518,136 @@ describe('MontageMonitor', () => {
     // resolved from it would produce no startDateTime at all.
     expect(params.get('startDateTime')).toBe('2026-07-10T08:49:38');
   });
+
+  it('opens the monitor info popover from the tile menu (refs #467)', async () => {
+    const user = userEvent.setup();
+    const detailed = { ...mockMonitor, Capturing: 'Always', Analysing: 'None', Recording: 'OnMotion', Decoding: 'Ondemand' } as Monitor;
+    render(
+      <MontageMonitor
+        monitor={detailed}
+        status={mockStatus}
+        currentProfile={mockProfile}
+        accessToken="test-token"
+        navigate={mockNavigate}
+      />
+    );
+
+    await user.click(screen.getByTestId('montage-more-btn'));
+    await user.click(screen.getByTestId('montage-info-btn'));
+
+    expect(screen.getByTestId('monitor-info-decoding')).toHaveTextContent('Ondemand');
+    expect(screen.getByTestId('monitor-info-resolution')).toHaveTextContent('1920x1080');
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('remembers an unmuted Go2RTC monitor across remounts (refs #463)', async () => {
+    const user = userEvent.setup();
+    const rtcMonitor = { ...mockMonitor, Go2RTCEnabled: true } as Monitor;
+    const rtcProfile = { ...mockProfile, go2rtcUrl: 'https://go2rtc.test' };
+    const tile = (
+      <MontageMonitor
+        monitor={rtcMonitor}
+        status={mockStatus}
+        currentProfile={rtcProfile}
+        accessToken="test-token"
+        navigate={mockNavigate}
+      />
+    );
+
+    const { unmount } = render(tile);
+    expect(screen.getByTestId('video-player')).toHaveAttribute('data-muted', 'true');
+    await user.click(screen.getByTestId('montage-volume-btn'));
+    expect(screen.getByTestId('video-player')).toHaveAttribute('data-muted', 'false');
+    expect(useSettingsStore.getState().getProfileSettings(rtcProfile.id).unmutedMonitorIds).toEqual(['1']);
+    unmount();
+
+    render(tile);
+    expect(screen.getByTestId('video-player')).toHaveAttribute('data-muted', 'false');
+    expect(screen.getByTestId('montage-volume-btn')).toHaveAttribute('aria-label', 'monitor_detail.mute');
+  });
+
+});
+
+/**
+ * The alarm tint was the only conveyance of an alarming monitor, and it is an
+ * animation. The app-wide reduced-motion rule caps every animation at one
+ * 0.01ms iteration, freezing this one on its transparent 0% frame, so under
+ * reduced motion the alarm showed nothing at all and a screen reader was
+ * never told either. Refs #392 P8-2. The CSS half is covered by the
+ * reduced-motion rule in index.css; this covers the announcement.
+ */
+describe('MontageMonitor alarm state is conveyed without animation', () => {
+  const renderTile = () =>
+    render(
+      <MontageMonitor
+        monitor={mockMonitorForAlarm}
+        status={mockStatusForAlarm}
+        currentProfile={mockProfileForAlarm}
+        accessToken="test-token"
+        navigate={vi.fn()}
+      />
+    );
+
+  const mockMonitorForAlarm = {
+    Id: '1', Name: 'Front Door', Width: '1920', Height: '1080', Orientation: '0',
+    Function: 'Modect', Capturing: 'Always', Analysing: 'Always', Enabled: '1',
+  } as Monitor;
+  const mockStatusForAlarm = {
+    MonitorId: '1', Status: 'Connected', CaptureFPS: '15.00', AnalysisFPS: '10.00',
+  } as MonitorStatus;
+  const mockProfileForAlarm = {
+    id: asProfileId('profile-1'), name: 'Test Profile', apiUrl: 'https://test.com',
+    portalUrl: 'https://test.com', cgiUrl: 'https://test.com/cgi-bin',
+    isDefault: false, createdAt: Date.now(),
+  } as Profile;
+
+  const seedEvent = (receivedAt: number) => {
+    useNotificationStore.setState({
+      profileEvents: {
+        'profile-1': [{
+          MonitorId: 1,
+          MonitorName: 'Front Door',
+          EventId: 1,
+          Cause: 'Motion',
+          Name: 'Front Door',
+          receivedAt,
+          read: false,
+          source: 'poll',
+        }],
+      },
+    });
+  };
+
+  beforeEach(() => {
+    seedProfiles([makeProfile('profile-1')], { settings: { 'profile-1': { viewMode: 'streaming' } } });
+    useMonitorSeenStore.setState({ profileWatermarks: {} });
+  });
+
+  afterEach(() => {
+    useNotificationStore.setState({ profileEvents: {} });
+    resetProfileFixture();
+    resetFakeStoreGates();
+  });
+
+  it('announces the alarm to a screen reader, not only as a tint', async () => {
+    seedEvent(Date.now() - 60_000); // pre-existing: seeds lastSeen, no pulse
+    const { rerender } = renderTile();
+    expect(screen.queryByRole('status')).toBeNull();
+
+    act(() => seedEvent(Date.now())); // fresh alarm
+    rerender(
+      <MontageMonitor
+        monitor={mockMonitorForAlarm}
+        status={mockStatusForAlarm}
+        currentProfile={mockProfileForAlarm}
+        accessToken="test-token"
+        navigate={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent('montage.alarm_status');
+    });
+  });
+
 });

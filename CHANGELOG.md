@@ -1,5 +1,170 @@
 # Changelog
 
+## [zmNinjaNg-2.8.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.8.0) (2026-10-18)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.7.0...zmNinjaNg-2.8.0)
+
+**Implemented enhancements:**
+
+- User guide: add screenshots of the key screens [\#564](https://github.com/ZoneMinder/zmNinjaNg/issues/564)
+- Event detail, sidebar and notices: surface date, length and version [\#562](https://github.com/ZoneMinder/zmNinjaNg/issues/562)
+- Events page does not refresh on opening + add event refresh option [\#556](https://github.com/ZoneMinder/zmNinjaNg/issues/556)
+- fix\(monitor\): show camera power and reset controls [\#553](https://github.com/ZoneMinder/zmNinjaNg/issues/553)
+
+**Fixed bugs:**
+
+- If "Continue" is enabled, trying to view Nearby events it starts the next event [\#547](https://github.com/ZoneMinder/zmNinjaNg/issues/547)
+- Event Filter should be cleared when viewing monitor events [\#546](https://github.com/ZoneMinder/zmNinjaNg/issues/546)
+
+**Closed issues:**
+
+- test\(e2e\): steps after a monitor card click act on the outgoing Monitors page [\#559](https://github.com/ZoneMinder/zmNinjaNg/issues/559)
+- chore\(ci\): lint PR bodies for slop-mop's mechanical tells [\#557](https://github.com/ZoneMinder/zmNinjaNg/issues/557)
+- In landscape mode, Live view opens in fullscreen with option disabled [\#552](https://github.com/ZoneMinder/zmNinjaNg/issues/552)
+- Enhancement: Nearby Events Replay grid hover [\#551](https://github.com/ZoneMinder/zmNinjaNg/issues/551)
+
+## [zmNinjaNg-2.7.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.7.0) (2026-10-04)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.6.0...zmNinjaNg-2.7.0)
+
+**Implemented enhancements:**
+
+- Feature:  Filter presets [\#544](https://github.com/ZoneMinder/zmNinjaNg/issues/544)
+- Reorganize Settings and make each setting save and read from one scope [\#536](https://github.com/ZoneMinder/zmNinjaNg/issues/536)
+- Nearby replay: play nearby events back together, in time order [\#534](https://github.com/ZoneMinder/zmNinjaNg/issues/534)
+- Wrap around when swiping past the first or last monitor [\#533](https://github.com/ZoneMinder/zmNinjaNg/issues/533)
+- Settings: search to filter settings, including collapsed sections [\#531](https://github.com/ZoneMinder/zmNinjaNg/issues/531)
+
+**Fixed bugs:**
+
+- plain white icon in the Android Notification bar [\#540](https://github.com/ZoneMinder/zmNinjaNg/issues/540)
+- Server page disk figures are labeled as something they don't measure [\#539](https://github.com/ZoneMinder/zmNinjaNg/issues/539)
+- Monitors live view swiping [\#527](https://github.com/ZoneMinder/zmNinjaNg/issues/527)
+
+**Closed issues:**
+
+- Server page: show the stats ZoneMinder's console shows instead of the ZM\_DIR\_EVENTS disk [\#542](https://github.com/ZoneMinder/zmNinjaNg/issues/542)
+
+## [zmNinjaNg-2.6.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.6.0) (2026-09-25)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.5.0...zmNinjaNg-2.6.0)
+
+**Implemented enhancements:**
+
+- feat\(aggregate\): group-by-server toggle on Live Activity, Timeline and Dashboard [\#529](https://github.com/ZoneMinder/zmNinjaNg/issues/529)
+- Persian \(fa\) interface language, with RTL layout [\#523](https://github.com/ZoneMinder/zmNinjaNg/issues/523)
+
+**Fixed bugs:**
+
+- Images not shown on zmNinjaNG [\#507](https://github.com/ZoneMinder/zmNinjaNg/issues/507)
+
+**Closed issues:**
+
+- Can we hide Information pills shown on Event previews on small screens? [\#525](https://github.com/ZoneMinder/zmNinjaNg/issues/525)
+
+## [zmNinjaNg-2.5.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.5.0) (2026-09-20)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.4.0...zmNinjaNg-2.5.0)
+
+**Implemented enhancements:**
+
+- feat\(profiles\): jump to and collapse the per-server sections [\#503](https://github.com/ZoneMinder/zmNinjaNg/issues/503)
+- feat\(events\): section the event list and grid by server in an aggregate [\#501](https://github.com/ZoneMinder/zmNinjaNg/issues/501)
+- Show events around the current event \(plus/minus N minutes\) [\#494](https://github.com/ZoneMinder/zmNinjaNg/issues/494)
+- Ability to filter by linked/not linked monitor event cause [\#493](https://github.com/ZoneMinder/zmNinjaNg/issues/493)
+
+**Fixed bugs:**
+
+- go2rtc WebSocket carries no token: behind ZoneMinder auth the live view falls back to MJPEG [\#499](https://github.com/ZoneMinder/zmNinjaNg/issues/499)
+- Inputting date ranges only seems to accept a single number of input and refreshes if already populated [\#495](https://github.com/ZoneMinder/zmNinjaNg/issues/495)
+- Zoom level does not reset between full screen and not full-screen on Android [\#489](https://github.com/ZoneMinder/zmNinjaNg/issues/489)
+
+**Closed issues:**
+
+- go2rtc stream name is \<Id\>\_\<StreamChannel\> \(1\_Restream\), which ZoneMinder never registers [\#498](https://github.com/ZoneMinder/zmNinjaNg/issues/498)
+
+## [zmNinjaNg-2.4.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.4.0) (2026-09-12)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.3.0...zmNinjaNg-2.4.0)
+
+**Implemented enhancements:**
+
+- Choose which screen the app opens on [\#488](https://github.com/ZoneMinder/zmNinjaNg/issues/488)
+
+**Fixed bugs:**
+
+- monitor zoom functionality \(limited at 400%\) [\#478](https://github.com/ZoneMinder/zmNinjaNg/issues/478)
+- Once set in full screen mode, monitor stays in full screen mode until unset in monitor prefs [\#476](https://github.com/ZoneMinder/zmNinjaNg/issues/476)
+
+**Closed issues:**
+
+- Russian translation contribution [\#484](https://github.com/ZoneMinder/zmNinjaNg/issues/484)
+- Can full screen mode get some actions alongside the Exit button, like Recent Events, etc? [\#477](https://github.com/ZoneMinder/zmNinjaNg/issues/477)
+
+## [zmNinjaNg-2.3.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.3.0) (2026-09-05)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.2.1...zmNinjaNg-2.3.0)
+
+**Implemented enhancements:**
+
+- Add Italian \(it\) interface language [\#475](https://github.com/ZoneMinder/zmNinjaNg/issues/475)
+- Remember mute and fullscreen for live monitors and event playback; auto-fullscreen on rotation [\#463](https://github.com/ZoneMinder/zmNinjaNg/issues/463)
+- Feature request - go directly to fullscreen from a montage view for a selected camera \(moniotr\) [\#462](https://github.com/ZoneMinder/zmNinjaNg/issues/462)
+
+**Fixed bugs:**
+
+- Montage view is still frozen in 2.2.1 when ZM servers does not use authentication [\#461](https://github.com/ZoneMinder/zmNinjaNg/issues/461)
+- proven-red diffs from the base branch tip, so a branch that lags main fails on tests it never touched [\#455](https://github.com/ZoneMinder/zmNinjaNg/issues/455)
+- Android: app crashes on open in 2.2.1 — R8 optimization deletes Capacitor's PluginHandle.pluginAnnotation [\#452](https://github.com/ZoneMinder/zmNinjaNg/issues/452)
+- Assistant misattributes events to a place the user named but no monitor covers [\#427](https://github.com/ZoneMinder/zmNinjaNg/issues/427)
+- Direct mode badge says "Poller not running" while the poller is running [\#425](https://github.com/ZoneMinder/zmNinjaNg/issues/425)
+
+**Closed issues:**
+
+- Replace the unlabelled capture badges with a monitor info popover; surface Decoding [\#467](https://github.com/ZoneMinder/zmNinjaNg/issues/467)
+- Remove Dependabot: the security channel costs more attention than it returns [\#459](https://github.com/ZoneMinder/zmNinjaNg/issues/459)
+- Time vocabulary: calendar month field - 'this month' ran as a rolling 30 days on Gemini Nano [\#449](https://github.com/ZoneMinder/zmNinjaNg/issues/449)
+- Assistant: explicit continuation judgment with structured context and a UI badge; place-group comparisons [\#446](https://github.com/ZoneMinder/zmNinjaNg/issues/446)
+- Assistant: whole-question time interrogation - express every period as structured windows, delete the copy step [\#444](https://github.com/ZoneMinder/zmNinjaNg/issues/444)
+- parseFields drops the week and weekday-range fields; the time eval bypasses the production parser [\#442](https://github.com/ZoneMinder/zmNinjaNg/issues/442)
+- Assistant: status questions default to the system; follow-ups parse with context; chat lane cannot state or promise system facts [\#440](https://github.com/ZoneMinder/zmNinjaNg/issues/440)
+- Assistant: interrogation redesign - structured self-explanation fields instead of output rules [\#438](https://github.com/ZoneMinder/zmNinjaNg/issues/438)
+- Planned fan-out needs a code coalescer; objects slot creeps to the whole vocabulary; SHOW parser chokes on brackets [\#436](https://github.com/ZoneMinder/zmNinjaNg/issues/436)
+- Assistant time track: month-word scan guard, weekday-range windows, fold phrase extraction into the parse [\#434](https://github.com/ZoneMinder/zmNinjaNg/issues/434)
+- Assistant: parse the question into structured slots first, execute the plan in code, keep the loop as fallback [\#432](https://github.com/ZoneMinder/zmNinjaNg/issues/432)
+- Monitor stage denies an existing camera on paraphrase, and a transient interpreter failure is cached all day [\#430](https://github.com/ZoneMinder/zmNinjaNg/issues/430)
+
+## [zmNinjaNg-2.2.1](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.2.1) (2026-08-31)
+
+[Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.2.0...zmNinjaNg-2.2.1)
+
+**Fixed bugs:**
+
+- App will not open on IOS 16.1.2 [\#421](https://github.com/ZoneMinder/zmNinjaNg/issues/421)
+- Montage view frozen when cameras are set up in OnDemand+Keyframes \(without full encoding\) [\#383](https://github.com/ZoneMinder/zmNinjaNg/issues/383)
+- Zoom should reset back to 100% when switching monitors [\#382](https://github.com/ZoneMinder/zmNinjaNg/issues/382)
+- Zone overlay draws percent coords into the pixel viewBox, so zones shrink into the corner [\#378](https://github.com/ZoneMinder/zmNinjaNg/issues/378)
+- PTZ pad shows tilt arrows on pan-only drivers \(CanPan/CanTilt ignored\) [\#373](https://github.com/ZoneMinder/zmNinjaNg/issues/373)
+- \[Bug\] Montage fullscreen: videos letterboxed/shifted because tile heights include a header that does not render in flow [\#359](https://github.com/ZoneMinder/zmNinjaNg/issues/359)
+- \[Bug\] Compact mode: gap between fullscreen toolbar and content \(hardcoded 2rem clearance vs compact h-8\) [\#358](https://github.com/ZoneMinder/zmNinjaNg/issues/358)
+- \[Bug\] Tablet/desktop layout: scrolled content renders behind the status bar \(safe-area padding scrolls with content\) [\#357](https://github.com/ZoneMinder/zmNinjaNg/issues/357)
+- \[Bug\] Android: status bar icons unreadable when app theme differs from system theme \(SystemBars style never set\) [\#356](https://github.com/ZoneMinder/zmNinjaNg/issues/356)
+- \[Bug\] Android 15/16: app chrome renders under status bar — `--sai-*` never resolves on Android \(Capacitor 8 injected vars not consumed\) [\#355](https://github.com/ZoneMinder/zmNinjaNg/issues/355)
+- Local Network permission needed in Android 17, help the user allow it [\#350](https://github.com/ZoneMinder/zmNinjaNg/issues/350)
+
+**Refactoring:**
+
+- Fable codebase review, 2026-08-29 [\#392](https://github.com/ZoneMinder/zmNinjaNg/issues/392)
+- Fable review, pillar 13 \(instruction system overhead\), 2026-08-29 [\#391](https://github.com/ZoneMinder/zmNinjaNg/issues/391)
+- Fable codebase review, 2026-08-06 [\#348](https://github.com/ZoneMinder/zmNinjaNg/issues/348)
+
+**Closed issues:**
+
+- Pick the initial Streaming Mode from monitor count and multi-port, and say why [\#385](https://github.com/ZoneMinder/zmNinjaNg/issues/385)
+- Difficult to scroll down viewing monitor or events, related to screen resolution [\#365](https://github.com/ZoneMinder/zmNinjaNg/issues/365)
+- Dead code: useImageError hook has no callers [\#353](https://github.com/ZoneMinder/zmNinjaNg/issues/353)
+- Live monitor tiles show a broken or garbled thumbnail after a long background on mobile [\#352](https://github.com/ZoneMinder/zmNinjaNg/issues/352)
+
 ## [zmNinjaNg-2.2.0](https://github.com/ZoneMinder/zmNinjaNg/tree/zmNinjaNg-2.2.0) (2026-08-08)
 
 [Full Changelog](https://github.com/ZoneMinder/zmNinjaNg/compare/zmNinjaNg-2.1.0...zmNinjaNg-2.2.0)

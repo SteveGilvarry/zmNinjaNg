@@ -370,7 +370,7 @@ const INTERPRET_CASES: Array<{ phrase: string; ok: (f: Record<string, unknown>) 
 ];
 
 async function scoreInterpreter(runs: number) {
-  const { WINDOW_SCHEMA, buildInterpreterPrompt } = await import('../src/lib/assistant/window-interpreter');
+  const { WINDOW_SCHEMA, buildInterpreterPrompt, parseFields } = await import('../src/lib/assistant/window-interpreter');
   // The REAL production prompt: a hand-copied version here drifted behind a
   // schema change and measured a bug the app did not have.
   const system = buildInterpreterPrompt(new Date(), 'America/New_York');
@@ -419,13 +419,11 @@ const TIME_NOW = new Date('2026-07-19T18:00:00Z');
 const TIME_TZ = 'America/New_York';
 
 async function scoreTime(runs: number) {
-  const { WINDOW_SCHEMA, buildInterpreterPrompt } = await import('../src/lib/assistant/window-interpreter');
+  const { WINDOW_SCHEMA, buildInterpreterPrompt, parseFields } = await import('../src/lib/assistant/window-interpreter');
   const { resolveWindow } = await import('../src/lib/assistant/event-range');
-  const { buildTimeframePrompt, TIMEFRAME_SCHEMA } = await import('../src/lib/assistant/timeframe-stage');
   const { normalizeWhenPhrase } = await import('../src/lib/assistant/tool-helpers');
-  const { TIME_INTERPRET_CASES, TIME_EXTRACT_CASES } = await import('../src/lib/assistant/time-eval-cases');
+  const { TIME_INTERPRET_CASES, TIME_QUESTION_CASES } = await import('../src/lib/assistant/time-eval-cases');
   const interpretSystem = buildInterpreterPrompt(TIME_NOW, TIME_TZ);
-  const extractSystem = buildTimeframePrompt(TIME_NOW, TIME_TZ);
 
   const byClass = new Map<string, { pass: number; total: number }>();
   const bump = (cls: string, ok: boolean) => {
@@ -449,7 +447,9 @@ async function scoreTime(runs: number) {
           response_format: { type: 'json_schema', json_schema: { name: 'window', schema: WINDOW_SCHEMA, strict: true } },
         });
         const text = r.choices?.[0]?.message?.content ?? '';
-        const fields = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
+        // Production parser, never a raw JSON.parse: a field parseFields did
+        // not know scored 100% here while every live call failed (refs #442).
+        const fields = (parseFields(text) ?? {}) as import('../src/lib/assistant/event-range').WindowFields & Record<string, unknown>;
         const range = resolveWindow(fields, TIME_NOW, TIME_TZ);
         const good = c.ok(fields, range);
         bump(c.cls, good);
@@ -461,37 +461,41 @@ async function scoreTime(runs: number) {
     }
   }
 
-  for (const c of TIME_EXTRACT_CASES) {
+  // The question-window stage (refs #444): the production function end to
+  // end, driven through a provider shim over the same HTTP endpoint - never
+  // a re-implementation (refs #442's lesson).
+  const { resolveTimeframesFromQuestion } = await import('../src/lib/assistant/timeframe-stage');
+  const shim = {
+    complete: async (system: string, text: string, _signal: AbortSignal, schema?: Record<string, unknown>) => {
+      const r = await chat({
+        model: MODEL,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
+        stream: false,
+        max_tokens: 700,
+        ...(TEMP === undefined ? {} : { temperature: TEMP }),
+        ...REASONING,
+        ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'w', schema, strict: true } } } : {}),
+      });
+      return { text: r.choices?.[0]?.message?.content ?? '' };
+    },
+  } as unknown as import('../src/lib/assistant/types').AssistantProvider;
+  for (const c of TIME_QUESTION_CASES) {
     for (let i = 0; i < runs; i++) {
       try {
-        const r = await chat({
-          model: MODEL,
-          messages: [{ role: 'system', content: extractSystem }, { role: 'user', content: c.question }],
-          stream: false,
-          max_tokens: 200,
-          ...(TEMP === undefined ? {} : { temperature: TEMP }),
-          ...REASONING,
-          response_format: { type: 'json_schema', json_schema: { name: 'timeframe', schema: TIMEFRAME_SCHEMA, strict: true } },
-        });
-        const text = r.choices?.[0]?.message?.content ?? '';
-        const raw = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}');
-        const phrasesRaw = Array.isArray(raw.phrases) ? raw.phrases.map((p: unknown) => String(p)) : [];
-        // The extractor parrots the prompt's date line; production filters phrases
-        // that are not substrings of the question, so score the same way.
-        const nq = normalizeWhenPhrase(c.question);
-        const phrases = phrasesRaw.filter((p) => nq.includes(normalizeWhenPhrase(p)));
-        const joined = phrases.map((p) => normalizeWhenPhrase(p)).join(' | ');
-        const good = c.none
-          ? phrases.length === 0
-          : phrases.length > 0 && (c.expect ?? []).every((e) => joined.includes(e.toLowerCase()));
-        bump('extract', good);
-        if (!good) failures.push(`[extract] "${c.question}" -> ${JSON.stringify(phrases)}`);
+        const { resetWindowInterpreterCacheForTests } = await import('../src/lib/assistant/window-interpreter');
+        resetWindowInterpreterCacheForTests();
+        const result = await resolveTimeframesFromQuestion(c.question, shim, TIME_NOW, TIME_TZ, new AbortController().signal, c.context);
+        const windows = result.resolved.map((tf) => ({ fields: tf.fields as Record<string, unknown>, range: resolveWindow(tf.fields, TIME_NOW, TIME_TZ) }));
+        const good = !result.abstained && c.ok(windows);
+        bump(c.cls ?? 'question', good);
+        if (!good) failures.push(`[question] "${c.question}" -> ${JSON.stringify(result.resolved.map((tf) => tf.fields))}`);
       } catch (e) {
-        bump('extract', false);
-        failures.push(`[extract] "${c.q}" error: ${(e as Error).message}`);
+        bump(c.cls ?? 'question', false);
+        failures.push(`[question] "${c.question}" error: ${(e as Error).message}`);
       }
     }
   }
+
   return { byClass, failures };
 }
 
@@ -560,9 +564,175 @@ async function scoreTriage(runs: number) {
   return { pass, total, failures };
 }
 
+/** Routing-parse cases (refs #432, #438): kind, subject, objects (synonym +
+ *  non-English), and the when-union. Camera coverage is scored separately
+ *  below, through its own dedicated call, mirroring production. */
+const PARSE_LABELS = ['car', 'person', 'truck'];
+const R_PLAIN = ['Garage Outdoor', 'Driveway'];
+interface ParseCase {
+  q: string;
+  /** Previous turn's structured facts (refs #440, #446). */
+  context?: { question: string; offer?: string; monitors?: string[]; periods?: string[] };
+  kind: string;
+  subject?: string;
+  objects?: string[];
+  /** Expected relatedness verdict (refs #446). */
+  continues?: boolean;
+}
+const PARSE_CASES: ParseCase[] = [
+  { q: 'How may folks came to the front of my house between mon and tue?', kind: 'ZONEMINDER', subject: 'events', objects: ['person'] },
+  { q: 'how many people came to my front door yesterday', kind: 'ZONEMINDER', subject: 'events', objects: ['person'] },
+  { q: 'any cars in the driveway today', kind: 'ZONEMINDER', subject: 'events', objects: ['car'] },
+  { q: 'was war gestern an der Haust\u00fcr los', kind: 'ZONEMINDER', subject: 'events' },
+  { q: 'summarize today', kind: 'ZONEMINDER', subject: 'events', objects: [] },
+  { q: 'who came at lunch 5 days ago', kind: 'ZONEMINDER', subject: 'events', objects: ['person'] },
+  { q: 'how busy was the front of my abode over the week?', kind: 'ZONEMINDER', subject: 'events', objects: [] },
+  { q: 'oh the world is so cool. how is my house doing at the back all of this week?', kind: 'ZONEMINDER', subject: 'events' },
+  { q: 'is the server ok', kind: 'ZONEMINDER', subject: 'server' },
+  { q: 'what cameras do I have', kind: 'ZONEMINDER', subject: 'monitors' },
+  { q: 'hello', kind: 'CHAT' },
+  { q: 'arm the backyard camera', kind: 'ACTION' },
+  // Standalone status questions default to the system (refs #440, observed
+  // live: "how today looking?" went CHAT and the tool-less turn fabricated).
+  { q: 'how today looking?', kind: 'ZONEMINDER', subject: 'events' },
+  { q: 'anything happening?', kind: 'ZONEMINDER', subject: 'events' },
+  { q: 'see you tomorrow', kind: 'CHAT' },
+  // Follow-ups carry the previous exchange (refs #440).
+  { q: 'yes', context: { question: 'how was the rear of my house this week?', monitors: ['Backyard(JPEG)'], periods: ['this week'], offer: 'Want a breakdown?' }, kind: 'ZONEMINDER', subject: 'events', continues: true },
+  { q: 'what about the garage?', context: { question: 'how was the rear of my house this week?', monitors: ['Backyard(JPEG)'], periods: ['this week'] }, kind: 'ZONEMINDER', subject: 'events', continues: true },
+  { q: 'thanks!', context: { question: 'how was the rear of my house this week?', monitors: ['Backyard(JPEG)'] }, kind: 'CHAT' },
+  // Refs #446, observed live: a complete standalone question after an
+  // unrelated exchange. `continues` misjudges this shape (true, 2/2, under
+  // two wordings) - which is why the multi-group gate in code withholds the
+  // period context regardless - so the case asserts the slots that must
+  // hold, not the verdict the model cannot deliver.
+  { q: 'how does the front of my house compare to the back of my house last week?', context: { question: 'hows the day?', monitors: [], periods: ['today'] }, kind: 'ZONEMINDER', subject: 'events', objects: [] },
+];
+
+/** Coverage cases (refs #438), scored through the production coverage call
+ *  and its code derivation - the live failures of the consolidated prompt. */
+const R_HOUSE = ['FrontDoor', 'Backyard(JPEG)', 'Basement', 'Front Yard', 'Garage Indoor', 'Garage Outdoor'];
+const R_DOOR = ['Garage Outdoor', 'Doorbell'];
+interface CoverageCase {
+  q: string;
+  context?: { question: string; offer?: string; monitors?: string[]; periods?: string[] };
+  roster: string[];
+  /** Exact expected monitor set, flattened across groups. */
+  monitors?: string[];
+  /** Accept any non-empty subset of these, flattened. */
+  monitorsWithin?: string[];
+  /** Expected group count (refs #446): a place comparison is two. */
+  groupCount?: number;
+  noMatch?: boolean;
+  /** Pass when nothing is pinned (no groups, or noMatch). */
+  unpinned?: boolean;
+}
+const COVERAGE_CASES: CoverageCase[] = [
+  { q: 'how was the rear of my house all this week?', roster: R_HOUSE, monitors: ['Backyard(JPEG)'] },
+  { q: 'oh the world is so cool. how is my house doing at the back all of this week?', roster: R_HOUSE, monitorsWithin: ['Backyard(JPEG)'] },
+  { q: 'how many people came to my front door yesterday', roster: R_PLAIN, unpinned: true },
+  { q: 'how many people came to my front door yesterday', roster: R_DOOR, monitors: ['Doorbell'] },
+  { q: 'any cars in the driveway today', roster: R_PLAIN, monitors: ['Driveway'] },
+  { q: 'was war gestern an der Haust\u00fcr los', roster: R_DOOR, monitors: ['Doorbell'] },
+  { q: 'how busy was the front of my abode over the week?', roster: R_HOUSE, monitorsWithin: ['FrontDoor', 'Front Yard'] },
+  { q: 'summarize today', roster: R_PLAIN, unpinned: true },
+  { q: 'who came at lunch 5 days ago', roster: R_PLAIN, unpinned: true },
+  { q: 'what about the garage?', context: { question: 'how was the rear of my house this week?', monitors: ['Backyard(JPEG)'], periods: ['this week'] }, roster: R_HOUSE, monitorsWithin: ['Garage Indoor', 'Garage Outdoor'] },
+  // Refs #446, observed live: the place comparison must resolve BOTH sides
+  // as groups - the consolidated flow queried the front twice and never
+  // touched the Backyard.
+  { q: 'how does the front of my house compare to the back of my house last week?', roster: R_HOUSE, groupCount: 2, monitorsWithin: ['FrontDoor', 'Front Yard', 'Backyard(JPEG)'] },
+];
+
+function setEq(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  return a !== undefined && a.length === b.length && b.every((x) => a.includes(x));
+}
+
+async function scoreParse(runs: number) {
+  const { buildTriagePromptForEval, buildTriageSchema, parseTriageSlots, buildContextualQuestion } = await import('../src/lib/assistant/triage');
+  const { buildCoveragePrompt, buildCoverageSchema, deriveMonitorGroups } = await import('../src/lib/assistant/monitor-stage');
+  const { buildContextualQuestion: wrapQ } = await import('../src/lib/assistant/triage');
+  const { scanTimeExpressions } = await import('../src/lib/assistant/timeframe-stage');
+  const { normalizeWhenPhrase } = await import('../src/lib/assistant/tool-helpers');
+  let pass = 0;
+  let total = 0;
+  let coverPass = 0;
+  let coverTotal = 0;
+  const failures: string[] = [];
+  for (const c of PARSE_CASES) {
+    for (let i = 0; i < runs; i++) {
+      total++;
+      try {
+        const r = await chat({
+          model: MODEL,
+          messages: [{ role: 'system', content: buildTriagePromptForEval(R_PLAIN, PARSE_LABELS) }, { role: 'user', content: buildContextualQuestion(c.q, c.context) }],
+          stream: false,
+          max_tokens: 200,
+          ...(TEMP === undefined ? {} : { temperature: TEMP }),
+          ...REASONING,
+          response_format: { type: 'json_schema', json_schema: { name: 'result', schema: buildTriageSchema(R_PLAIN, PARSE_LABELS), strict: true } },
+        });
+        const text = r.choices?.[0]?.message?.content ?? '';
+        const kind = JSON.parse(text)?.kind;
+        const slots = parseTriageSlots(text, R_PLAIN, PARSE_LABELS);
+        const bad: string[] = [];
+        if (kind !== c.kind) bad.push(`kind ${kind}`);
+        if (c.subject !== undefined && slots.subject !== c.subject) bad.push(`subject ${String(slots.subject)}`);
+        if (c.objects !== undefined && !setEq(slots.objects, c.objects)) bad.push(`objects ${JSON.stringify(slots.objects)}`);
+        if (c.continues !== undefined && (slots.continues === true) !== c.continues) bad.push(`continues ${String(slots.continues)}`);
+        if (bad.length === 0) pass++;
+        else failures.push(`[routing] "${c.q}" -> ${bad.join('; ')} (raw ${text})`);
+      } catch (e) {
+        failures.push(`[routing] "${c.q}" error: ${(e as Error).message}`);
+      }
+    }
+  }
+  for (const c of COVERAGE_CASES) {
+    for (let i = 0; i < runs; i++) {
+      coverTotal++;
+      try {
+        const r = await chat({
+          model: MODEL,
+          messages: [{ role: 'system', content: buildCoveragePrompt(c.roster) }, { role: 'user', content: wrapQ(c.q, c.context) }],
+          stream: false,
+          max_tokens: 200,
+          ...(TEMP === undefined ? {} : { temperature: TEMP }),
+          ...REASONING,
+          response_format: { type: 'json_schema', json_schema: { name: 'cover', schema: buildCoverageSchema(c.roster), strict: true } },
+        });
+        const text = r.choices?.[0]?.message?.content ?? '';
+        const slots = deriveMonitorGroups(JSON.parse(text), c.roster);
+        const flat = (slots.groups ?? []).flatMap((g) => [...g.monitors]);
+        const bad: string[] = [];
+        if (c.monitors !== undefined && !setEq(flat, c.monitors)) bad.push(`monitors ${JSON.stringify(flat)}`);
+        if (c.monitorsWithin !== undefined) {
+          const within = flat.length > 0 && flat.every((m) => c.monitorsWithin!.includes(m));
+          if (!within) bad.push(`monitors ${JSON.stringify(flat)} not within ${JSON.stringify(c.monitorsWithin)}`);
+        }
+        if (c.groupCount !== undefined && (slots.groups?.length ?? 0) !== c.groupCount) bad.push(`groups ${slots.groups?.length ?? 0}`);
+        if (c.noMatch !== undefined && (slots.noMatch === true) !== c.noMatch) bad.push(`noMatch ${String(slots.noMatch)}`);
+        if (c.unpinned && flat.length > 0) bad.push(`pinned ${JSON.stringify(flat)}`);
+        if (bad.length === 0) coverPass++;
+        else failures.push(`[coverage] "${c.q}" [${c.roster.join(', ')}] -> ${bad.join('; ')} (raw ${text})`);
+      } catch (e) {
+        failures.push(`[coverage] "${c.q}" error: ${(e as Error).message}`);
+      }
+    }
+  }
+  return { pass, total, coverPass, coverTotal, failures };
+}
+
 const variant = process.argv[2] ?? 'baseline';
 const runs = Number(process.argv[3] ?? 2);
 const started = Date.now();
+if (variant === 'parse') {
+  const w = await scoreParse(runs);
+  console.log(`\n=== parse via ${MODEL}, temp ${TEMP ?? 'default'} ===`);
+  console.log(`routing: ${w.pass}/${w.total}`);
+  console.log(`coverage: ${w.coverPass}/${w.coverTotal}`);
+  for (const f of w.failures) console.log(`  ${f}`);
+  process.exit(0);
+}
 if (variant === 'triage') {
   const w = await scoreTriage(runs);
   console.log(`\n=== triage via ${MODEL}, temp ${TEMP ?? 'default'} ===`);
@@ -582,7 +752,7 @@ if (variant === 'time') {
   console.log(`\n=== time via ${MODEL}, temp ${TEMP ?? 'default'}, ${runs} runs/case ===`);
   let pass = 0;
   let total = 0;
-  const order = ['relative-day', 'rolling', 'part-of-day', 'weekday', 'weekend', 'ordinal-date', 'month-year', 'clock-range', 'no-time', 'non-english', 'extract'];
+  const order = ['relative-day', 'rolling', 'part-of-day', 'weekday', 'weekend', 'ordinal-date', 'month-year', 'clock-range', 'no-time', 'non-english', 'question', 'no-time-default'];
   for (const cls of order) {
     const e = w.byClass.get(cls);
     if (!e) continue;

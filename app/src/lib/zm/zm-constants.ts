@@ -120,6 +120,30 @@ export const ZMS_MODES = {
 } as const;
 
 /**
+ * First ZoneMinder release whose zms understands `frames=`, the parameter that
+ * stops a jpeg stream after N frames. Older zms logs it as unknown and streams
+ * forever, so snapshots stay on mode=single there (refs #383).
+ */
+export const ZMS_FRAMES_PARAM_MIN_VERSION = '1.37.61';
+
+/**
+ * `scale=` value that asks zms for the monitor's own frame size. Anything
+ * lower is ZoneMinder resizing before it sends, which costs detail the client
+ * cannot get back by magnifying (refs #478).
+ */
+export const ZMS_FULL_SCALE = 100;
+
+/**
+ * Monitor `Decoding` value under which zmc decodes nothing at all until
+ * someone is watching, so shared memory holds no fresh picture between
+ * viewers. 'Always' decodes every frame, and the two keyframe modes
+ * ('KeyFrames', 'KeyFrames+Ondemand') keep decoding keyframes regardless, so
+ * all three leave a recent picture for a plain snapshot to read. 'None' never
+ * decodes, and no request shape changes that. Absent before ZM 1.37.
+ */
+export const ZM_DECODING_ONDEMAND = 'Ondemand';
+
+/**
  * Monitor Function States
  *
  * Valid states for a ZoneMinder monitor's function setting.
@@ -193,3 +217,29 @@ export const V3_API_PREFIX = '/api/v3';
  * is how services/backend-probe.ts tells a v3 server from a legacy one.
  */
 export const V3_HEALTH_CHECK_PATH = `${V3_API_PREFIX}/server/health_check`;
+
+/**
+ * The Cause ZoneMinder writes on a recording a linked monitor triggered. A
+ * monitor linked to another records whenever that one alarms, so these are the
+ * events people ask to see on their own or to hide (refs #493).
+ */
+export const ZM_LINKED_CAUSE = 'Linked';
+
+/**
+ * Usage percentages at which ZoneMinder's console navbar colours a stat
+ * (`web/skins/classic/includes/functions.php`): amber above the warning line,
+ * red above the danger line. The Server page uses the same lines so it flags
+ * what the console flags.
+ */
+export const ZM_STORAGE_USAGE_WARN_PERCENT = 95;
+export const ZM_STORAGE_USAGE_DANGER_PERCENT = 98;
+export const ZM_SWAP_USAGE_WARN_PERCENT = 90;
+export const ZM_SWAP_USAGE_DANGER_PERCENT = 95;
+
+/**
+ * Where Options > Servers (`web/skins/classic/views/_options_servers.php`)
+ * colours a server's row cells red: a load average above 5, and memory or
+ * swap with under a tenth free.
+ */
+export const ZM_SERVER_LOAD_DANGER = 5;
+export const ZM_SERVER_LOW_FREE_FRACTION = 0.1;

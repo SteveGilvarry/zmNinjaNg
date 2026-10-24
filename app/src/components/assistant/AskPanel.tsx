@@ -44,9 +44,11 @@ import { getObjectLabels } from '../../lib/assistant/object-labels';
 import { TOOLS, specializeToolSchemas, withServerArg } from '../../lib/assistant/tools';
 import { buildScopedServers } from '../../lib/assistant/scoped-servers';
 import { interpretWhen } from '../../lib/assistant/window-interpreter';
-import { extractTimeframes, buildTimeframeSystemLine } from '../../lib/assistant/timeframe-stage';
+import { resolveTimeframesFromQuestion, buildTimeframeSystemLine } from '../../lib/assistant/timeframe-stage';
+import { getMonitorRoster, scanMonitorMentions, resolveMonitorMention, resolveCoverage, buildMonitorSystemLine, contextForTimeCall } from '../../lib/assistant/monitor-stage';
+import { planToolCalls, type PlannedToolCall } from '../../lib/assistant/plan';
 import { suggestOllamaBaseUrl, warmOllamaModel } from '../../lib/assistant/providers/openai';
-import { classifyRequest, buildNoToolPrompt, type RequestKind } from '../../lib/assistant/triage';
+import { classifyRequest, buildNoToolPrompt, prevTurnFromThread, type PrevTurn, type RequestKind } from '../../lib/assistant/triage';
 import type { AssistantBackend, AssistantMessage, AssistantTurn, ProviderConfig, ToolActivity, ToolContext, TraceEntry } from '../../lib/assistant/types';
 import { log, LogLevel } from '../../lib/logger';
 import { getSecureValue } from '../../lib/security/secureStorage';
@@ -62,6 +64,7 @@ import { ProfilePicker } from '../profile-picker';
 import { ErrorBanner } from '../ui/query-state';
 import { AssistantResultCards } from './AssistantResultCards';
 import { useAssistantHost } from './useAssistantHost';
+import { isAbortError } from '../../lib/is-abort-error';
 
 declare global {
   interface Window {
@@ -401,6 +404,10 @@ export function AskPanel() {
     }
   })();
   const abortControllerRef = useRef<AbortController | null>(null);
+  /** The slots the previous turn resolved (refs #446), merged into the
+   *  thread-derived question/offer to form the structured context a
+   *  declared follow-up may inherit. Session-local by design. */
+  const prevTurnSlotsRef = useRef<{ profileId: string; monitors?: string[]; periods?: string[] } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const prevThreadLengthRef = useRef(thread.length);
 
@@ -518,32 +525,47 @@ export function AskPanel() {
         sharedMockProvider.contextWindow = window.__assistantMockContextWindow;
       }
 
-      // getSession(profileId), not getCurrentSession(): an aggregate id
-      // names no server, so there is no session for it and
-      // getCurrentSession() throws (swallowed below, silently
-      // dropping the version from the system prompt every turn). profileId
-      // here is the resolved pinned/current profile, matching every other
-      // read in this block (refs #337).
-      let zmVersion = '';
-      if (profileId) {
-        try {
-          zmVersion = (await getVersion(getSession(profileId).client)).version;
-        } catch (e) {
-          log.assistant('Failed to fetch ZM version for the assistant system prompt', LogLevel.WARN, { error: e });
-        }
-      }
+      const timezone = currentProfile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-      // The install's own label vocabulary, so the model can map "vehicles"
-      // onto the labels this detector actually writes instead of the app
-      // guessing at a taxonomy. Cached per profile; never throws.
-      const objectLabels = await getObjectLabels(profileId);
-
-      // Every server this view combines, or an empty list outside a group
-      // (refs #337). It drives three things that must agree: the roster in the
-      // prompt, the `server` argument's enum, and which sessions the tool
-      // wrapper may reach. Pinned-profile behavior is unchanged when the group
-      // holds one server, since `buildScopedServers` returns nothing then.
-      const servers = isAllMode ? await buildScopedServers(scope?.profiles ?? []) : [];
+      // Four independent context reads, fetched together: none depends on
+      // another, all are cached or cheap, and sequential awaits cost a full
+      // round trip each on a cold cache.
+      const [zmVersion, objectLabels, monitorRoster, servers] = await Promise.all([
+        // getSession(profileId), not getCurrentSession(): an aggregate id
+        // names no server, so there is no session for it and
+        // getCurrentSession() throws (swallowed below, silently
+        // dropping the version from the system prompt every turn). profileId
+        // here is the resolved pinned/current profile, matching every other
+        // read in this block (refs #337).
+        (async () => {
+          if (!profileId) return '';
+          try {
+            return (await getVersion(getSession(profileId).client)).version;
+          } catch (e) {
+            log.assistant('Failed to fetch ZM version for the assistant system prompt', LogLevel.WARN, { error: e });
+            return '';
+          }
+        })(),
+        // The install's own label vocabulary, so the model can map "vehicles"
+        // onto the labels this detector actually writes instead of the app
+        // guessing at a taxonomy. Cached per profile; never throws.
+        getObjectLabels(profileId),
+        // The camera the question refers to is resolved BEFORE any model round
+        // (refs #427): a deterministic scan for monitor names the question
+        // states verbatim; anything it cannot decide (a place word like "front
+        // door") goes to the triage round below, constrained to this roster.
+        // Skipped inside a group: monitor names collide across servers, and the
+        // aggregate id has no session (getMonitorRoster returns [] then anyway).
+        // Cached per profile; never throws.
+        isAllMode || isAssistantTestMode() ? [] : getMonitorRoster(profileId),
+        // Every server this view combines, or an empty list outside a group
+        // (refs #337). It drives three things that must agree: the roster in the
+        // prompt, the `server` argument's enum, and which sessions the tool
+        // wrapper may reach. Pinned-profile behavior is unchanged when the group
+        // holds one server, since `buildScopedServers` returns nothing then.
+        isAllMode ? buildScopedServers(scope?.profiles ?? []) : [],
+      ]);
+      const monitorScanHits = scanMonitorMentions(text, monitorRoster);
       const serverNames = servers.map((s) => s.name);
 
       const system = buildSystemPrompt({
@@ -568,11 +590,13 @@ export function AskPanel() {
         accessToken: accessTokenFresh ? accessToken : null,
         minStreamingPort: resolveMinStreamingPort(currentProfile?.minStreamingPort, settings.forceDisableMultiPort),
         thumbnailFallbackChain: settings.thumbnailFallbackChain,
+        // Date and time formats are selection-scoped: the current selection's,
+        // even when an aggregate pins the panel to one member (refs #536).
         dateTimeFormat: {
-          dateFormat: settings.dateFormat,
-          timeFormat: settings.timeFormat,
-          customDateFormat: settings.customDateFormat,
-          customTimeFormat: settings.customTimeFormat,
+          dateFormat: singleSettings.dateFormat,
+          timeFormat: singleSettings.timeFormat,
+          customDateFormat: singleSettings.customDateFormat,
+          customTimeFormat: singleSettings.customTimeFormat,
         },
         // Same expression as `system`'s `timezone` above (refs #246): list_events'
         // `range` input must resolve "today"/"yesterday" against the identical
@@ -594,6 +618,16 @@ export function AskPanel() {
           ),
       };
       const history = useAssistantStore.getState().getThread(profileId);
+      // The previous turn's STRUCTURED facts (refs #446): the thread gives
+      // the question and any closing offer; the slots the last run resolved
+      // ride the ref below. Never answer prose - the model mined "truck",
+      // "Front Yard", and "today" out of it across three live transcripts.
+      const prevTurn: PrevTurn | undefined = (() => {
+        const base = prevTurnFromThread(history);
+        if (!base) return undefined;
+        const slots = prevTurnSlotsRef.current;
+        return slots && slots.profileId === profileId ? { ...base, monitors: slots.monitors, periods: slots.periods } : base;
+      })();
 
       // Classify BEFORE the tool loop sees the request (refs #246). A small
       // model handed nine tools uses one whether or not the question calls for
@@ -618,13 +652,40 @@ export function AskPanel() {
       // runs it. That made the old English keyword overrule (requiresLiveData)
       // deletable: it was a hardcoded vocabulary in front of exactly the
       // language interpretation the model does better.
-      const kind: RequestKind = isAssistantTestMode()
-        ? 'zoneminder'
+      const verdict = isAssistantTestMode()
+        ? { kind: 'zoneminder' as const }
         : // serverNames too: a question that names a server ("compare warehouse and
           // cabin") is about this system, and without the roster the classifier
           // read those as unrelated words and routed the turn to chat (refs #337).
-          await classifyRequest(provider, text, controller.signal, collectTrace, (s) => host.onStatus?.(s), serverNames);
-      log.assistant('Request classified', LogLevel.DEBUG, { kind });
+          // The roster and label vocabulary ride the same round (refs #427,
+          // #432): this is the parse that fills every slot (cameras as a set,
+          // subject, objects), so it runs whenever a roster exists; the
+          // deterministic scan below still outvotes its camera slots. A
+          // roster-less install keeps the prompt the eval harness scores.
+          await classifyRequest(
+            provider,
+            text,
+            controller.signal,
+            collectTrace,
+            (s) => host.onStatus?.(s),
+            serverNames,
+            monitorRoster.map((m) => m.name),
+            monitorRoster.length > 0 ? objectLabels : [],
+            // The previous turn, so "yes" and "how today looking?" classify
+            // with their topic - and so `continues` can be judged (refs #446).
+            prevTurn,
+          );
+      const kind: RequestKind = verdict.kind;
+      // The relatedness gate (refs #446): only a declared follow-up lets ANY
+      // context reach the coverage and time calls. A standalone question
+      // cannot inherit stale slots, structurally.
+      const followUp = verdict.continues === true ? prevTurn : undefined;
+      log.assistant('Request classified', LogLevel.DEBUG, {
+        kind,
+        continues: verdict.continues,
+        subject: verdict.subject,
+        objects: verdict.objects,
+      });
 
       // Every timeframe the question names is extracted and resolved BEFORE the
       // tool round (refs #270, pipeline-v2): the native tool loops cannot nest
@@ -636,13 +697,44 @@ export function AskPanel() {
       // fixed script, and an extra call would consume the turn the scenario
       // meant for the answer.
       let turnSystem = kind === 'zoneminder' ? system : buildNoToolPrompt(system, kind);
+      let plannedCalls: PlannedToolCall[] | undefined;
+      let turnPeriods: string[] | undefined;
+      let turnMonitors: string[] | undefined;
       if (kind === 'zoneminder' && !isAssistantTestMode()) {
-        const { phrases, resolved, abstained } = await extractTimeframes(
+        // Coverage is its own focused model call (refs #438): judged inside
+        // the consolidated parse it failed live and every rewording rotated
+        // the failures; this call measures 8/8 on the same cases. It runs
+        // only when the deterministic scan found nothing, and a failure
+        // degrades to an unpinned turn. The slots become one system line,
+        // exactly like the timeframe line: resolved monitors pin their
+        // monitorIds, a no-coverage place gets the do-not-attribute guard,
+        // no place adds nothing.
+        const coverageSlots =
+          monitorScanHits.length === 0 && monitorRoster.length > 0
+            ? await resolveCoverage(text, monitorRoster, provider, controller.signal, collectTrace, followUp)
+            : {};
+        const resolution = resolveMonitorMention(monitorScanHits, coverageSlots, monitorRoster);
+        turnMonitors = resolution.kind === 'resolved' ? resolution.groups.flatMap((g) => g.monitors.map((m) => m.name)) : [];
+        const monitorLine = buildMonitorSystemLine(resolution);
+
+
+        // The whole-question windows interrogation (refs #444), the same
+        // path on every backend: each period the question means arrives as a
+        // structured window, resolved in code and cache-seeded, so the tool
+        // round never re-interprets. Falls back to the deterministic scan
+        // floor inside the stage on any failure.
+        // Coverage runs FIRST (refs #446): a place comparison (two or more
+        // groups) proves the comparison is spatial, and contextForTimeCall
+        // then withholds the previous turn's period - measured 2/2, the
+        // windows call otherwise splits "front vs back" across time.
+        const { phrases, resolved, abstained } = await resolveTimeframesFromQuestion(
           text,
           provider,
           new Date(),
-          currentProfile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+          timezone,
           controller.signal,
+          contextForTimeCall(followUp, resolution),
+          resolution.kind === 'resolved' && resolution.groups.length >= 2,
         );
         if (abstained) {
           append(profileId, { role: 'assistant', text: `${I18N_SENTINEL}assistant.timeframe_unclear` });
@@ -650,7 +742,25 @@ export function AskPanel() {
         }
         ctx.allowedWhenPhrases = phrases;
         ctx.resolvedTimeframes = resolved;
+        turnPeriods = phrases;
         turnSystem = `${system}\n${buildTimeframeSystemLine(phrases)}`;
+        if (monitorLine) turnSystem = `${turnSystem}\n${monitorLine}`;
+
+        // The parse determines the tool calls where it can (refs #432): they
+        // run inside runAssistantTurn before the first model round, so the
+        // model opens on the data and only writes the answer. A null plan is
+        // today's free loop, unchanged. Labels the parse grounded also lift
+        // the English-side objectType drop for this turn's tools.
+        if (verdict.objects?.length) ctx.plannedObjectTypes = verdict.objects;
+        plannedCalls =
+          planToolCalls({
+            kind,
+            subject: verdict.subject,
+            groups: resolution.kind === 'resolved' ? resolution.groups : [],
+            objects: verdict.objects ?? [],
+            phrases,
+          }) ?? undefined;
+        if (plannedCalls) log.assistant('Planned tool calls from the parse', LogLevel.DEBUG, { plannedCalls });
       }
 
       // Already only this turn's new messages (see runAssistantTurn): the
@@ -662,6 +772,7 @@ export function AskPanel() {
         history,
         system: turnSystem,
         signal: controller.signal,
+        plannedCalls,
         // Specialized, then scoped: objectType pinned to this install's labels,
         // and `server` pinned to the servers this view combines so a model on a
         // guided-decoding backend cannot name a server that is not there
@@ -680,14 +791,21 @@ export function AskPanel() {
       // whole turn (every iteration's `host.onActivity` call), not just the
       // last one, since `clearActivities` below only runs once the turn ends.
       const turnActivities = useAssistantStore.getState().activities;
-      if (turnActivities.length > 0) {
-        for (let i = newMessages.length - 1; i >= 0; i--) {
-          if (newMessages[i].role === 'assistant') {
-            newMessages[i] = { ...newMessages[i], steps: turnActivities };
-            break;
-          }
+      for (let i = newMessages.length - 1; i >= 0; i--) {
+        if (newMessages[i].role === 'assistant') {
+          newMessages[i] = {
+            ...newMessages[i],
+            ...(turnActivities.length > 0 ? { steps: turnActivities } : {}),
+            // The relatedness verdict, surfaced (refs #446): a subdued
+            // status renders above a continuation answer; its absence marks
+            // a fresh topic.
+            ...(verdict.continues === true ? { continued: true } : {}),
+          };
+          break;
         }
       }
+      // What the NEXT turn may inherit, if it declares itself a follow-up.
+      prevTurnSlotsRef.current = { profileId, monitors: turnMonitors, periods: turnPeriods };
 
       newMessages.forEach((m) => append(profileId, m));
       // Clear the live activity trace now that it has been captured onto the
@@ -708,7 +826,7 @@ export function AskPanel() {
         });
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') {
+      if (isAbortError(e)) {
         // User-initiated abort: not an error to surface.
       } else if (e instanceof Error && e.message === PROVIDER_NOT_AVAILABLE_MESSAGE) {
         setNotConfigured(true);
@@ -834,6 +952,11 @@ export function AskPanel() {
                   msg.role === 'user' ? 'ml-auto bg-primary text-primary-foreground' : 'bg-muted',
                 )}
               >
+                {msg.role === 'assistant' && msg.continued && (
+                  <p className="mb-1 text-xs italic text-muted-foreground" data-testid="assistant-continued">
+                    {t('assistant.continued_from_previous')}
+                  </p>
+                )}
                 {msg.role === 'user' ? <p>{msg.text}</p> : renderAssistantText(msg, t)}
                 {msg.role === 'assistant' && msg.trace && msg.trace.length > 0 && (
                   <ModelTranscript trace={msg.trace} t={t} />

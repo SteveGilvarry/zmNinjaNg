@@ -12,29 +12,24 @@ import { Children, cloneElement, isValidElement } from 'react';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import Montage from '../Montage';
 import { ALL_PROFILES_ID } from '../../api/types';
-import { DEFAULT_SETTINGS } from '../../stores/settings';
+import { DEFAULT_SETTINGS, useSettingsStore, mergeProfileSettings } from '../../stores/settings';
 import { MONTAGE_GRID } from '../../lib/zmninja-ng-constants';
 import {
   installMockIntersectionObserver,
   latestIntersectionObserver,
 } from '../../tests/mock-intersection-observer';
+import { seedProfiles, resetProfileFixture, makeProfile } from '../../tests/profile-fixture';
+import { resetFakeStoreGates } from '../../tests/fake-store-gates';
+
+vi.mock('../../api/store-gates', () => import('../../tests/fake-store-gates'));
+vi.mock('../../lib/security/secureStorage', () => import('../../tests/fake-secure-storage'));
 
 const useScopedMonitorsMock = vi.fn();
-const useCurrentProfileMock = vi.fn();
-const useProfileScopeMock = vi.fn();
 const useMontageGridMock = vi.fn();
 const useGroupFilterMock = vi.fn();
 
 vi.mock('../../hooks/useScopedMonitors', () => ({
   useScopedMonitors: () => useScopedMonitorsMock(),
-}));
-
-vi.mock('../../hooks/useCurrentProfile', () => ({
-  useCurrentProfile: () => useCurrentProfileMock(),
-}));
-
-vi.mock('../../hooks/useProfileScope', () => ({
-  useProfileScope: () => useProfileScopeMock(),
 }));
 
 vi.mock('../../hooks/useGroupFilter', () => ({
@@ -63,8 +58,13 @@ vi.mock('../../hooks/useMontageGroupState', () => ({
   }),
 }));
 
+// Records the monitor ids the page asks new-event counts for. That fan-out is
+// one request per monitor, so whether it follows the page is the difference
+// between 12 requests and 74 (refs #507).
+const useMonitorNewEventsMock = vi.fn((_ids: string[]) => ({ counts: {}, newest: {} }));
+
 vi.mock('../../hooks/useMonitorNewEvents', () => ({
-  useMonitorNewEvents: () => ({ counts: {}, newest: {} }),
+  useMonitorNewEvents: (ids: string[]) => useMonitorNewEventsMock(ids),
   useScopedMonitorNewEvents: () => ({ counts: {}, newest: {} }),
   scopedMonitorEventKey: (profileId: string, monitorId: string) => `${profileId}:${monitorId}`,
 }));
@@ -226,36 +226,10 @@ vi.mock('../../components/ui/select', () => ({
 
 // The page's settings-write target: the real profile id in single mode, the
 // ALL sentinel in All mode (where currentProfile is null). Set by
-// singleProfile()/allMode() below.
+// singleProfile()/allMode() below, and mirrored into the real profile store.
 let currentProfileId = 'profile-1';
 
-vi.mock('../../stores/profile', () => ({
-  useProfileStore: (selector: (state: { currentProfileId: string }) => unknown) =>
-    selector({ currentProfileId }),
-}));
-
 const updateMontageGroupLayoutMock = vi.fn();
-const updateProfileSettingsMock = vi.fn();
-
-// Everything except the store itself stays REAL: SETTINGS below is built on
-// DEFAULT_SETTINGS, and a stubbed-out module would make that spread empty.
-vi.mock('../../stores/settings', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../stores/settings')>()),
-  useSettingsStore: (
-    selector: (state: {
-      updateProfileSettings: (...args: unknown[]) => void;
-      updateMontageGroupLayout: (...args: unknown[]) => void;
-    }) => unknown
-  ) =>
-    selector({
-      updateProfileSettings: updateProfileSettingsMock,
-      updateMontageGroupLayout: updateMontageGroupLayoutMock,
-    }),
-}));
-
-vi.mock('../../stores/auth', () => ({
-  useAuthSlice: () => ({ version: '1.38.0', accessToken: 'test-token' }),
-}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -290,14 +264,11 @@ const SETTINGS = {
   tvMode: false,
 };
 
-function singleProfile() {
+function singleProfile(settingsOverrides: Partial<typeof SETTINGS> = {}) {
   currentProfileId = 'profile-1';
-  useCurrentProfileMock.mockReturnValue({
-    currentProfile: { id: 'profile-1', name: 'Home' },
-    settings: SETTINGS,
-    isAllMode: false,
+  seedProfiles([makeProfile('profile-1', { name: 'Home' })], {
+    settings: { 'profile-1': { ...SETTINGS, ...settingsOverrides } },
   });
-  useProfileScopeMock.mockReturnValue({ profiles: [{ id: 'profile-1', name: 'Home' }] });
 }
 
 function allMode(
@@ -305,17 +276,21 @@ function allMode(
   settingsOverrides: Partial<typeof SETTINGS> = {}
 ) {
   currentProfileId = ALL_PROFILES_ID;
-  useCurrentProfileMock.mockReturnValue({
-    currentProfile: null,
-    settings: { ...SETTINGS, ...settingsOverrides },
-    isAllMode: true,
-  });
-  useProfileScopeMock.mockReturnValue({ profiles });
+  seedProfiles(
+    profiles.map((p) => makeProfile(p.id, { name: p.name })),
+    { current: ALL_PROFILES_ID }
+  );
+  useSettingsStore.setState((state) => ({
+    profileSettings: {
+      ...state.profileSettings,
+      [ALL_PROFILES_ID]: mergeProfileSettings({ ...SETTINGS, ...settingsOverrides }),
+    },
+  }));
 }
 
 const monitor = (id: string, name: string, sequence?: string) => ({
   Monitor: { Id: id, Name: name, Deleted: false, Sequence: sequence },
-  Monitor_Status: { Status: 'Connected' },
+  Monitor_Status: { Status: 'Connected', CaptureFPS: '10.00' },
 });
 
 describe('Montage Page', () => {
@@ -323,10 +298,7 @@ describe('Montage Page', () => {
     hiddenMonitorIds = [];
     pausedRenders.length = 0;
     updateMontageGroupLayoutMock.mockClear();
-    updateProfileSettingsMock.mockClear();
     useScopedMonitorsMock.mockReset();
-    useCurrentProfileMock.mockReset();
-    useProfileScopeMock.mockReset();
     useMontageGridMock.mockReset();
     useGroupFilterMock.mockReset();
     useGroupFilterMock.mockReturnValue({ isFilterActive: false, filteredMonitorIds: [], isFilterReady: true });
@@ -344,6 +316,11 @@ describe('Montage Page', () => {
       togglePinMonitor: vi.fn(),
       isMonitorPinned: () => false,
     });
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
   });
 
   it('shows the empty state when no monitors are available', () => {
@@ -485,9 +462,7 @@ describe('Montage Page', () => {
     it('persists the feed-fit choice', () => {
       renderAllMode();
       fireEvent.click(screen.getByTestId('montage-fit-select'));
-      expect(updateProfileSettingsMock).toHaveBeenCalledWith(ALL_PROFILES_ID, {
-        montageFeedFit: 'contain',
-      });
+      expect(useSettingsStore.getState().profileSettings[ALL_PROFILES_ID].montageFeedFit).toBe('contain');
     });
 
     it('clears the active saved-layout name when a column count is applied', () => {
@@ -922,12 +897,7 @@ describe('Montage Page', () => {
     });
 
     it('never pauses in single mode, whatever the ALL bucket says', () => {
-      singleProfile();
-      useCurrentProfileMock.mockReturnValue({
-        currentProfile: { id: 'profile-1', name: 'Home' },
-        settings: { ...SETTINGS, allModePauseHidden: true },
-        isAllMode: false,
-      });
+      singleProfile({ allModePauseHidden: true });
       oneMonitor();
 
       render(<Montage />);
@@ -983,12 +953,7 @@ describe('Montage Page', () => {
     });
 
     it('never downgrades in single mode, whatever the ALL bucket says', () => {
-      singleProfile();
-      useCurrentProfileMock.mockReturnValue({
-        currentProfile: { id: 'profile-1', name: 'Home' },
-        settings: { ...SETTINGS, allModeIdleMinutes: IDLE_MINUTES },
-        isAllMode: false,
-      });
+      singleProfile({ allModeIdleMinutes: IDLE_MINUTES });
       oneMonitor();
 
       render(<Montage />);
@@ -1105,12 +1070,7 @@ describe('Montage Page', () => {
     });
 
     it('never gates in single mode, whatever the ALL bucket says', () => {
-      singleProfile();
-      useCurrentProfileMock.mockReturnValue({
-        currentProfile: { id: 'profile-1', name: 'Home' },
-        settings: { ...SETTINGS, allModeViewportGating: true },
-        isAllMode: false,
-      });
+      singleProfile({ allModeViewportGating: true });
       oneMonitor();
 
       render(<Montage />);
@@ -1258,12 +1218,7 @@ describe('Montage Page', () => {
     // The knob lives in the ALL bucket, but a single profile's own settings
     // carry the same key. Reading it outside All mode would throttle a server
     // the user never asked to throttle.
-    singleProfile();
-    useCurrentProfileMock.mockReturnValue({
-      currentProfile: { id: 'profile-1', name: 'Home' },
-      settings: { ...SETTINGS, allModeStreamTuning: 'reduced' },
-      isAllMode: false,
-    });
+    singleProfile({ allModeStreamTuning: 'reduced' });
     useScopedMonitorsMock.mockReturnValue({
       monitors: [{ profileId: 'profile-1', profileName: 'Home', item: monitor('1', 'Front Door') }],
       errors: [],
@@ -1453,11 +1408,8 @@ describe('Montage Page', () => {
   });
 
   it('All mode groups tiles into per-server sections when monitorsGroupByServer is on', () => {
-    allMode([{ id: 'profile-1', name: 'Home' }, { id: 'profile-2', name: 'Office' }]);
-    useCurrentProfileMock.mockReturnValue({
-      currentProfile: null,
-      settings: { ...SETTINGS, monitorsGroupByServer: true },
-      isAllMode: true,
+    allMode([{ id: 'profile-1', name: 'Home' }, { id: 'profile-2', name: 'Office' }], {
+      monitorsGroupByServer: true,
     });
     useScopedMonitorsMock.mockReturnValue({
       monitors: [
@@ -1471,9 +1423,216 @@ describe('Montage Page', () => {
 
     render(<Montage />);
 
-    expect(screen.getByRole('heading', { name: 'Home' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Office' })).toBeInTheDocument();
+    expect(screen.getByTestId('montage-group-toggle-profile-1')).toHaveTextContent('Home');
+    expect(screen.getByTestId('montage-group-toggle-profile-2')).toHaveTextContent('Office');
     expect(screen.getByTestId('montage-monitor-profile-1:1')).toHaveTextContent('Front Door');
     expect(screen.getByTestId('montage-monitor-profile-2:2')).toHaveTextContent('Lobby Cam');
+  });
+
+  // Collapsing takes the section's tiles out of the tree, which is what stops
+  // their streams; the other server keeps playing (refs #503).
+  it('collapsing a montage section unmounts that server\'s tiles only', () => {
+    allMode([{ id: 'profile-1', name: 'Home' }, { id: 'profile-2', name: 'Office' }], {
+      monitorsGroupByServer: true,
+    });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [
+        { profileId: 'profile-1', profileName: 'Home', item: monitor('1', 'Front Door') },
+        { profileId: 'profile-2', profileName: 'Office', item: monitor('2', 'Lobby Cam') },
+      ],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    render(<Montage />);
+
+    fireEvent.click(screen.getByTestId('montage-group-toggle-profile-1'));
+
+    expect(screen.queryByTestId('montage-monitor-profile-1:1')).toBeNull();
+    expect(screen.getByTestId('montage-monitor-profile-2:2')).toHaveTextContent('Lobby Cam');
+    // The section itself, and its count, stay: this is not the server filter.
+    expect(screen.getByTestId('montage-group-toggle-profile-1')).toHaveTextContent('Home');
+    expect(screen.getByTestId('montage-group-toggle-profile-1')).toHaveAttribute('aria-expanded', 'false');
+  });
+  // Paging (refs #507). The gating this replaced could only be checked against
+  // faked geometry, and passed in jsdom while failing on a device; a slice is
+  // checkable for real - count what mounted.
+  describe('paging', () => {
+    const manyMonitors = (count: number) => {
+      useScopedMonitorsMock.mockReturnValue({
+        monitors: Array.from({ length: count }, (_, i) => ({
+          profileId: 'profile-1',
+          profileName: 'Home',
+          item: monitor(String(i + 1), `Cam ${i + 1}`),
+        })),
+        errors: [],
+        isLoading: false,
+        refetchProfile: vi.fn(),
+      });
+    };
+
+    const mountedTileIds = () =>
+      screen
+        .getAllByTestId(/^montage-monitor-/)
+        .map((el) => el.getAttribute('data-testid'));
+
+    it('mounts one page of tiles and no more', () => {
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      render(<Montage />);
+
+      // Not "hidden" or "paused": the other 62 tiles never mount, so they hold
+      // no connection at all.
+      expect(mountedTileIds()).toHaveLength(12);
+      // The i18n stub appends interpolated values, so this asserts the numbers
+      // reach the control, not just that it rendered.
+      expect(screen.getByTestId('montage-page-position')).toHaveTextContent(
+        'monitors.page_position-1-7'
+      );
+    });
+
+    it('mounts a disjoint page when you step forward', () => {
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      render(<Montage />);
+      const first = mountedTileIds();
+      fireEvent.click(screen.getByTestId('montage-page-next'));
+      const second = mountedTileIds();
+
+      expect(second).toHaveLength(12);
+      expect(second.some((id) => first.includes(id))).toBe(false);
+      expect(screen.getByTestId('montage-page-position')).toHaveTextContent(
+        'monitors.page_position-2-7'
+      );
+    });
+
+    it('gives the last page only what is left, and cannot step past it', () => {
+      singleProfile({ monitorsPerPage: 24 });
+      manyMonitors(74);
+
+      render(<Montage />);
+      fireEvent.click(screen.getByTestId('montage-page-next'));
+      fireEvent.click(screen.getByTestId('montage-page-next'));
+      fireEvent.click(screen.getByTestId('montage-page-next'));
+
+      expect(mountedTileIds()).toHaveLength(74 - 72);
+      expect(screen.getByTestId('montage-page-next')).toBeDisabled();
+    });
+
+    it('asks for new-event counts only for the page, not the whole scope', () => {
+      // The montage gets this for free by deriving from the paged list, which is
+      // exactly why it is worth pinning: nothing about the code says so.
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      render(<Montage />);
+
+      expect(useMonitorNewEventsMock).toHaveBeenLastCalledWith(
+        Array.from({ length: 12 }, (_, i) => String(i + 1))
+      );
+    });
+
+    it('shows the whole montage while editing, however small the page', () => {
+      // Every layout write persists what react-grid-layout reports, and rgl only
+      // knows the tiles it was given. Paged, a drag or a resize would write a
+      // workingLayout holding one page and discard the positions arranged on the
+      // others, so editing sees everything (refs #507).
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      render(<Montage />);
+      expect(mountedTileIds()).toHaveLength(12);
+
+      fireEvent.click(screen.getByTestId('montage-edit-toggle'));
+
+      expect(mountedTileIds()).toHaveLength(74);
+      expect(screen.queryByTestId('montage-page-controls')).toBeNull();
+    });
+
+    it('returns to the page it was on when editing ends', () => {
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(74);
+
+      render(<Montage />);
+      fireEvent.click(screen.getByTestId('montage-page-next'));
+      const onPageTwo = mountedTileIds();
+
+      fireEvent.click(screen.getByTestId('montage-edit-toggle'));
+      fireEvent.click(screen.getByTestId('montage-edit-toggle'));
+
+      expect(mountedTileIds()).toEqual(onPageTwo);
+    });
+
+    it('mounts every tile and renders no control while paging is off', () => {
+      // The default. A montage that never had paging must look untouched.
+      singleProfile({ monitorsPerPage: 0 });
+      manyMonitors(74);
+
+      render(<Montage />);
+
+      expect(mountedTileIds()).toHaveLength(74);
+      expect(screen.queryByTestId('montage-page-controls')).toBeNull();
+    });
+
+    it('renders no control when the whole list fits on one page', () => {
+      singleProfile({ monitorsPerPage: 12 });
+      manyMonitors(9);
+
+      render(<Montage />);
+
+      expect(mountedTileIds()).toHaveLength(9);
+      expect(screen.queryByTestId('montage-page-controls')).toBeNull();
+    });
+  });
+});
+
+describe('Montage Page skip-offline filter (refs #527)', () => {
+  const scoped = (item: unknown) => ({ profileId: 'profile-1', profileName: 'Home', item });
+  const notCapturing = (id: string, name: string) => ({
+    Monitor: { Id: id, Name: name, Deleted: false, Function: 'None', Capturing: 'None' },
+    Monitor_Status: { Status: null, CaptureFPS: null },
+  });
+
+  beforeEach(() => {
+    hiddenMonitorIds = [];
+    useScopedMonitorsMock.mockReset();
+  });
+
+  afterEach(() => {
+    resetProfileFixture();
+    resetFakeStoreGates();
+  });
+
+  it('streams only the capturing monitors, and leaves the rest out of the kebab list', () => {
+    singleProfile({ skipOfflineMonitors: true });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [scoped(monitor('1', 'Front Door')), scoped(notCapturing('2', 'Dead Cam'))],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    render(<Montage />);
+
+    expect(screen.getByTestId('montage-monitor-1')).toHaveTextContent('Front Door');
+    expect(screen.queryByTestId('montage-monitor-2')).toBeNull();
+    expect(screen.queryByTestId('montage-kebab-item-2')).toBeNull();
+  });
+
+  it('streams every monitor when the setting is off', () => {
+    singleProfile({ skipOfflineMonitors: false });
+    useScopedMonitorsMock.mockReturnValue({
+      monitors: [scoped(monitor('1', 'Front Door')), scoped(notCapturing('2', 'Dead Cam'))],
+      errors: [],
+      isLoading: false,
+      refetchProfile: vi.fn(),
+    });
+
+    render(<Montage />);
+
+    expect(screen.getByTestId('montage-monitor-2')).toHaveTextContent('Dead Cam');
   });
 });

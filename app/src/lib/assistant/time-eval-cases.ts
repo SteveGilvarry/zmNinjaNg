@@ -59,17 +59,6 @@ export interface TimeInterpretCase {
   ok: (fields: Record<string, unknown>, range: ResolvedRange) => boolean;
 }
 
-export interface TimeExtractCase {
-  /** The question fed to `extractTimeframes`. */
-  question: string;
-  /** Class label; defaults to 'extract' when omitted. */
-  cls?: string;
-  /** Each must appear as a normalized substring of some returned phrase. */
-  expect?: string[];
-  /** The question names no time: the extractor must fall to the default
-   *  'today' (it never returns an empty phrase list unless it abstains). */
-  none?: boolean;
-}
 
 /** 36 interpretation cases across 10 CLASSES, not variants of one phrase.
  *  Predicates check the RESOLVED range through resolveWindow whenever a window is
@@ -100,6 +89,18 @@ export const TIME_INTERPRET_CASES: TimeInterpretCase[] = [
   // weekday references (resolved range, so weekday/daysAgo/date branches all pass)
   { phrase: 'on sunday', cls: 'weekday', ok: (_f, r) => startsOn(r, '2026-07-19') },
   { phrase: 'last tuesday night', cls: 'weekday', ok: (f, r) => startsOn(r, '2026-07-14') && band(f.fromTime, '17:00', '23:00') },
+  // weekday ranges (refs #434): the fromWeekday/toWeekday branch exists so
+  // the model never computes the dates; checked on the resolved range.
+  { phrase: 'between mon and tue', cls: 'weekday', ok: (_f, r) => startsOn(r, '2026-07-13') },
+  { phrase: 'from friday to sunday', cls: 'weekday', ok: (_f, r) => startsOn(r, '2026-07-17') },
+  // calendar weeks (refs #438): the week field exists so "this week" never
+  // needs model date arithmetic; the rolling reading stays acceptable where
+  // both are defensible.
+  { phrase: 'this week', cls: 'weekday', ok: (f, r) => f.week === 'this' || startsOn(r, '2026-07-13') },
+  { phrase: 'all this week', cls: 'weekday', ok: (f, r) => f.week === 'this' || startsOn(r, '2026-07-13') },
+  { phrase: 'last week', cls: 'weekday', ok: (f, r) => f.week === 'last' || (f.lastUnit === 'week' && f.lastCount === 1) || (f.lastUnit === 'day' && f.lastCount === 7) || startsOn(r, '2026-07-06') },
+  // lunch is a part-of-day band (refs #434)
+  { phrase: 'at lunch 5 days ago', cls: 'part-of-day', ok: (f, r) => startsOn(r, '2026-07-14') && band(f.fromTime, '10:00', '12:00') && band(f.toTime, '12:00', '14:00') },
   // weekend (code computes the two dates from the `weekend` field; resolved
   // range checked so either the field or a correct fromDate/toDate passes)
   { phrase: 'this weekend', cls: 'weekend', ok: (_f, r) => startsOn(r, '2026-07-18') && endsOnDate(r, '2026-07-19') },
@@ -112,8 +113,8 @@ export const TIME_INTERPRET_CASES: TimeInterpretCase[] = [
   // which resolveWindow clamps to the real last day)
   { phrase: 'april', cls: 'month-year', ok: (_f, r) => startsOn(r, '2026-04-01') && endsOnDate(r, '2026-05-01') },
   { phrase: 'february', cls: 'month-year', ok: (_f, r) => startsOn(r, '2026-02-01') && endsOnDate(r, '2026-03-01') },
-  { phrase: 'this month', cls: 'month-year', ok: (f, r) => f.fromDate === '2026-07-01' && endsBy(r, '2026-07-19') },
-  { phrase: 'last month', cls: 'month-year', ok: (f) => (f.fromDate === '2026-06-01' && f.toDate === '2026-06-30') || (f.lastUnit === 'month' && f.lastCount === 1) },
+  { phrase: 'this month', cls: 'month-year', ok: (f, r) => f.month === 'this' || (f.fromDate === '2026-07-01' && endsBy(r, '2026-07-19')) },
+  { phrase: 'last month', cls: 'month-year', ok: (f) => f.month === 'last' || (f.fromDate === '2026-06-01' && f.toDate === '2026-06-30') || (f.lastUnit === 'month' && f.lastCount === 1) },
   { phrase: 'this year', cls: 'month-year', ok: (f, r) => f.fromDate === '2026-01-01' && endsBy(r, '2026-07-19') },
   { phrase: 'since july 1', cls: 'month-year', ok: (f) => f.fromDate === '2026-07-01' && (f.toDate === undefined || String(f.toDate) >= '2026-07-19') },
   // clock ranges (resolved endpoints: a date branch that lands on the same day is
@@ -124,7 +125,7 @@ export const TIME_INTERPRET_CASES: TimeInterpretCase[] = [
   { phrase: 'all time', cls: 'no-time', ok: (f) => f.none === true || Object.keys(f).length === 0 },
   { phrase: 'ever', cls: 'no-time', ok: (f) => f.none === true || Object.keys(f).length === 0 },
   // non-English (de / es / fr)
-  { phrase: 'letzte Woche', cls: 'non-english', ok: (f) => (f.lastUnit === 'week' && f.lastCount === 1) || (f.lastUnit === 'day' && f.lastCount === 7) },
+  { phrase: 'letzte Woche', cls: 'non-english', ok: (f) => (f.lastUnit === 'week' && f.lastCount === 1) || (f.lastUnit === 'day' && f.lastCount === 7) || f.week === 'last' },
   { phrase: 'ayer', cls: 'non-english', ok: (_f, r) => startsOn(r, '2026-07-18') },
   { phrase: 'ce matin', cls: 'non-english', ok: (f, r) => startsOn(r, '2026-07-19') && band(f.fromTime, '05:00', '08:00') && band(f.toTime, '11:00', '13:00') },
   { phrase: 'el fin de semana pasado', cls: 'non-english', ok: (_f, r) => startsOn(r, '2026-07-11') && endsOnDate(r, '2026-07-13') },
@@ -132,37 +133,55 @@ export const TIME_INTERPRET_CASES: TimeInterpretCase[] = [
   { phrase: 'vorgestern', cls: 'non-english', ok: (_f, r) => startsOn(r, '2026-07-17') },
 ];
 
-/** 16 extraction cases: multiple time expressions in one question, time words
- *  embedded mid-sentence, zero-time questions, one non-English.
- *
- *  A compact clock range on its own ("10am-6pm", "9-5") resolves to an error by
- *  design: a bare time-of-day has no day to anchor it. Extraction must still
- *  surface it verbatim, because the token-level provenance layer (the answering
- *  model copies allowed phrases into `when`) lets the model legally compose it
- *  with a day word drawn from the same question ("10am-6pm" + "yesterday"). */
-export const TIME_EXTRACT_CASES: TimeExtractCase[] = [
-  { question: 'what happened today', expect: ['today'] },
-  { question: 'compare today and yesterday', expect: ['today', 'yesterday'] },
-  { question: 'summarize the past 2 weeks', expect: ['past 2 weeks'] },
-  // The "<n> <unit> ago" family: the interpret cases below have carried
-  // "3 days ago" all along, but nothing checked that the scan FINDS it in a
-  // question, so the whole family fell through to the today default (refs #310).
-  { question: 'what was the busiest hour 2 days ago?', expect: ['2 days ago'] },
-  { question: 'anything two days ago', expect: ['two days ago'] },
-  { question: 'what happened 3 hours ago', expect: ['3 hours ago'] },
-  { question: 'how many people came this morning and this evening', expect: ['this morning', 'this evening'] },
-  { question: 'show me events from july 15 and july 21', expect: ['july 15', 'july 21'] },
-  { question: 'anything between june 1 and june 15', expect: ['june 1', 'june 15'] },
-  { question: 'who came by yesterday from 4pm to 10pm', expect: ['yesterday', '4pm', '10pm'] },
-  // Compact clock ranges: a dash form and a bare "between X and Y", each with a
-  // day word the range attaches to.
-  { question: 'Compare 10am-6pm yesterday and today.', expect: ['10am-6pm', 'yesterday', 'today'] },
-  { question: 'anything between 9-5 today', expect: ['9-5', 'today'] },
-  { question: 'were there cars in the driveway yesterday afternoon', expect: ['yesterday', 'afternoon'] },
-  { question: 'give me a recap of last month', expect: ['last month'] },
-  { question: 'how busy was it in april', expect: ['april'] },
-  { question: 'was war letzte Woche bei mir los', expect: ['letzte woche'] },
-  { question: 'what cameras do I have', none: true },
-  { question: 'is the server ok', none: true },
-  { question: 'list all my monitors', none: true },
+/** One resolved window as the question stage produces it: the parsed fields
+ *  plus their resolveWindow range. */
+export interface ResolvedQuestionWindow {
+  fields: Record<string, unknown>;
+  range: ResolvedRange;
+}
+
+export interface TimeQuestionCase {
+  /** The question fed to `resolveTimeframesFromQuestion`. */
+  question: string;
+  /** Previous turn's structured facts, for follow-up and comparison cases
+   *  (refs #444, #446). */
+  context?: { question: string; offer?: string; monitors?: string[]; periods?: string[] };
+  /** Class label; defaults to 'question'. */
+  cls?: string;
+  /** Predicate over the RESOLVED windows. A question naming no time arrives
+   *  as one default-today window. */
+  ok: (windows: ResolvedQuestionWindow[]) => boolean;
+}
+
+const oneOn = (ws: ResolvedQuestionWindow[], day: string) => ws.length === 1 && startsOn(ws[0].range, day);
+const someOn = (ws: ResolvedQuestionWindow[], day: string) => ws.some((w) => startsOn(w.range, day));
+const bandedW = (w: ResolvedQuestionWindow) => String(w.fields.fromTime ?? '').length > 0;
+
+/** Whole-question window cases (refs #444), anchored to FM_EVAL_NOW: Sunday
+ *  2026-07-19, America/New_York. Every live failure of the copy pipeline is
+ *  a case here; both eval harnesses run them through the production
+ *  `resolveTimeframesFromQuestion`. */
+export const TIME_QUESTION_CASES: TimeQuestionCase[] = [
+  { question: 'what happened today', ok: (ws) => oneOn(ws, '2026-07-19') },
+  { question: 'compare today and yesterday', ok: (ws) => ws.length === 2 && someOn(ws, '2026-07-19') && someOn(ws, '2026-07-18') },
+  { question: 'summarize the past 2 weeks', ok: (ws) => ws.length === 1 && ((ws[0].fields.lastUnit === 'week' && Number(ws[0].fields.lastCount) === 2) || (ws[0].fields.lastUnit === 'day' && Number(ws[0].fields.lastCount) === 14)) },
+  { question: 'what was the busiest hour 2 days ago?', ok: (ws) => oneOn(ws, '2026-07-17') },
+  { question: 'how many people came this morning and this evening', ok: (ws) => ws.length === 2 && ws.every((w) => startsOn(w.range, '2026-07-19') && bandedW(w)) },
+  { question: 'show me events from july 15 and july 12', ok: (ws) => ws.length === 2 && someOn(ws, '2026-07-15') && someOn(ws, '2026-07-12') },
+  { question: 'who came by yesterday from 4pm to 10pm', ok: (ws) => oneOn(ws, '2026-07-18') && bandedW(ws[0]) },
+  { question: 'Compare 10am-6pm yesterday and today.', ok: (ws) => ws.length === 2 && someOn(ws, '2026-07-18') && someOn(ws, '2026-07-19') && ws.every(bandedW) },
+  { question: 'anything between 9-5 today', ok: (ws) => oneOn(ws, '2026-07-19') && String(ws[0].fields.fromTime ?? '').startsWith('09') },
+  { question: 'were there cars in the driveway yesterday afternoon', ok: (ws) => oneOn(ws, '2026-07-18') && bandedW(ws[0]) },
+  { question: 'give me a recap of last month', ok: (ws) => oneOn(ws, '2026-06-01') },
+  { question: 'how busy was it in april', ok: (ws) => oneOn(ws, '2026-04-01') },
+  { question: 'was war letzte Woche bei mir los', ok: (ws) => ws.length === 1 && (ws[0].fields.week === 'last' || (ws[0].fields.lastUnit === 'week' && Number(ws[0].fields.lastCount) === 1) || (ws[0].fields.lastUnit === 'day' && Number(ws[0].fields.lastCount) === 7) || startsOn(ws[0].range, '2026-07-06')) },
+  { question: 'who came by between mon and tue?', ok: (ws) => oneOn(ws, '2026-07-13') },
+  { question: 'How may folks came to the front of my house between mon and tue?', ok: (ws) => oneOn(ws, '2026-07-13') },
+  { question: 'how was the rear of my house all this week?', ok: (ws) => oneOn(ws, '2026-07-13') },
+  { question: 'who came at lunch 5 days ago', ok: (ws) => oneOn(ws, '2026-07-14') && bandedW(ws[0]) },
+  // The copy pipeline's structural blind spot: a context comparison.
+  { question: 'compare to same day, last week', context: { question: 'hows today?', periods: ['today'] }, ok: (ws) => ws.length === 2 && someOn(ws, '2026-07-19') && someOn(ws, '2026-07-12') },
+  // No time named: the default today window.
+  { question: 'what cameras do I have', cls: 'no-time-default', ok: (ws) => oneOn(ws, '2026-07-19') },
+  { question: 'is the server ok', cls: 'no-time-default', ok: (ws) => oneOn(ws, '2026-07-19') },
 ];

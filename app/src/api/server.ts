@@ -11,8 +11,8 @@ import type { Config } from './types';
 import * as legacy from './legacy/server';
 import * as v3 from './v3/server';
 
-export type { Server, ServersResponse, Storage, ServerLoad, DiskUsage } from './legacy/server';
-import type { Server, Storage, ServerLoad, DiskUsage } from './legacy/server';
+export type { Server, ServersResponse, Storage, ServerLoad, DiskUsage, ServerStat } from './legacy/server';
+import type { Server, Storage, ServerLoad, DiskUsage, ServerStat } from './legacy/server';
 
 export function getServers(client: ApiClient): Promise<Server[]> {
   return client.backend === 'zmapi-v3' ? v3.getServers(client) : legacy.getServers(client);
@@ -20,6 +20,22 @@ export function getServers(client: ApiClient): Promise<Server[]> {
 
 export function getStorages(client: ApiClient): Promise<Storage[]> {
   return client.backend === 'zmapi-v3' ? v3.getStorages(client) : legacy.getStorages(client);
+}
+
+export function getStorageEventCount(client: ApiClient, storageId: string): Promise<number> {
+  return client.backend === 'zmapi-v3'
+    ? v3.getStorageEventCount(client, storageId)
+    : legacy.getStorageEventCount(client, storageId);
+}
+
+export function getLatestServerStat(
+  client: ApiClient,
+  since: string,
+  serverId: string,
+): Promise<ServerStat | undefined> {
+  return client.backend === 'zmapi-v3'
+    ? v3.getLatestServerStat(client, since, serverId)
+    : legacy.getLatestServerStat(client, since, serverId);
 }
 
 export function getDaemonCheck(client: ApiClient, apiBaseUrl?: string): Promise<boolean> {

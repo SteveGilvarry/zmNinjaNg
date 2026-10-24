@@ -16,7 +16,14 @@ reviews of mechanical
 transcription tasks found zero defects; reviews of judgment work (doc
 remapping, whole-branch review) found every real one. Review where judgment
 lives; skip where the gate already proves the result. The final whole-branch
-review before a PR is the one step never skipped. Agent count is a cost,
+review before a PR is the one step never skipped, and it runs on two axes in
+two separate contexts: a Standards agent judging the diff against the
+contracts and playbooks (skipping anything a gate enforces), and a Spec agent
+judging the diff against the issue's acceptance lines (missing, unrequested,
+looks-implemented-but-wrong, each quoting the issue). Findings stay under
+their own heading, never merged or reranked: a change can pass one axis and
+fail the other, and the fix chains of 2026-08 (#375 then #377 eleven minutes
+later, #379 then #380) passed every gate while missing what the issue asked. Agent count is a cost,
 never a quality signal: prefer the fewest dispatches that produce the
 evidence, and let the harness parallelize instead of choreographing a
 named fleet.
@@ -46,9 +53,11 @@ named fleet.
   commits, and a one-line test summary. Never paste session history into a
   dispatch.
 - Model tiering: cheapest model when the task text contains the complete
-  content to write (transcription plus testing); mid tier for reviews and
-  prose judgment; the most capable model only for the final whole-branch
-  review.
+  content to write (transcription plus testing); mid tier for code reviews;
+  the most capable model only for the final whole-branch review. Tasks whose
+  output is prose (docs, reports, prose review with slop-mop) run on Opus or
+  newer. Smaller models follow slop-mop's word lists but skip the checks that
+  need judgment.
 - Tasks involving judgment get an independent review against their brief
   before the next task starts; purely mechanical tasks rely on their gates.
   Fixes get a scoped re-review that verdicts each finding ADDRESSED or NOT
@@ -63,10 +72,6 @@ named fleet.
 
 ## Trust boundaries for tooling
 
-- Verification runs direct commands (P6 in `AGENTS.md`). Output-transforming
-  tooling, such as wrappers, compressors, and summarizers, gets validated
-  against raw output at least once before it is trusted, and never wraps a
-  gate.
 - A reviewer only re-runs tests when the code changed after the last run;
   otherwise the implementer's report carries the evidence.
 - Repo-wide greps run from the repo root or with absolute paths; a cwd of
@@ -79,8 +84,9 @@ named fleet.
   required check, read what it ran: two required checks here passed on every
   PR for months, one whose workflow had been deleted and one that skipped
   itself for a missing secret (M2).
-- Merging waits for green CI, but never by polling: queue it with
-  `gh pr merge --auto` at PR creation and GitHub merges when checks pass.
+- Merging needs the maintainer's approval (P8). Once they approve, queue it
+  with `gh pr merge --auto` and GitHub merges when checks pass; never poll
+  CI. Without approval, open the PR and stop.
   Caution: if the repo's auto-merge setting is off, `--auto` silently
   falls back to an immediate merge; that landed one PR here before its
   checks finished. Confirm `allow_auto_merge` is true before relying on
@@ -126,9 +132,6 @@ named fleet.
   consecutive waves each introduced one). Budget scoped re-reviews per
   wave; a fresh Critical inside a wave is fixed, never parked, and the
   extra round is recorded as a deliberate deviation.
-- Demand a regression test be proven red against the pre-fix code.
-  Two would-be-vacuous tests (passing on both old and new code) were
-  caught only by this demand.
 - Subagent final plain text often never reaches the controller. Every
   dispatch states: report via SendMessage to "main", fall back to the
   controller's name if that errors. Budget one nudge round anyway.

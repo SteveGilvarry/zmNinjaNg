@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  sortMonitors,
   filterEnabledMonitors,
   filterExcludedMonitors,
   getEnabledMonitorIds,
@@ -499,5 +500,21 @@ describe('includedMonitorIdParam', () => {
 
   it('returns undefined when every monitor is excluded', () => {
     expect(includedMonitorIdParam(monitors, ['1', '2', '3'])).toBeUndefined();
+  });
+});
+
+describe('sortMonitors (refs #527)', () => {
+  const s = (id: string, seq: string | null) =>
+    ({ Monitor: { Id: id, Name: id, Sequence: seq } }) as unknown as MonitorData;
+
+  it('orders by Sequence, numerically, with unsequenced monitors last in arrival order', () => {
+    const list = [s('1', '10'), s('2', null), s('3', '2'), s('4', 'undefined'), s('5', '1')];
+    expect(sortMonitors(list).map((x) => x.Monitor.Id)).toEqual(['5', '3', '1', '2', '4']);
+  });
+
+  it('returns a new array rather than reordering the one it was given', () => {
+    const input = [s('1', '2'), s('2', '1')];
+    sortMonitors(input);
+    expect(input.map((x) => x.Monitor.Id)).toEqual(['1', '2']);
   });
 });

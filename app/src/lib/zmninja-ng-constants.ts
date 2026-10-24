@@ -55,6 +55,14 @@ export const MAX_QUERY_RETRIES = 1;
  */
 export const DEFAULT_QUERY_STALE_TIME_MS = 15000;
 
+/**
+ * How far back the Server page asks for `Server_Stats` rows. zmstats writes one
+ * row a minute, and the API cannot limit to the newest row, so the page asks for
+ * this window and takes the last row. The margin covers clock drift between the
+ * device and the server.
+ */
+export const SERVER_STATS_WINDOW_MINUTES = 10;
+
 export const ZM_INTEGRATION = {
   // HTTP timeouts for ZM API calls
   httpTimeout: 10000, // 10 seconds - standard API calls
@@ -78,6 +86,21 @@ export const ZM_INTEGRATION = {
   // tries do not spend the attempt budget - see lib/monitor/reconnect-backoff.
   mjpegEarlyRetryWindowMs: 12000,
   mjpegEarlyRetryDelayMs: 2000,
+
+  // How long a planned restart (the requested scale changed, e.g. the user
+  // zoomed in) may keep showing the frame already on screen while the new
+  // stream connects. Past it the tile admits it is waiting rather than keep
+  // presenting an old picture as a live one.
+  plannedRestartHoldMs: 5000,
+
+  // How long a snapshot tile may wait on a request that never settles before
+  // it refreshes anyway. The refresh tick skips a tile whose own request is
+  // still in flight, because reassigning a pending `<img src>` cancels that
+  // load silently - no `error` fires - and sends it to the back of a queue
+  // only six deep per host. Without the skip a big montage on a slow server
+  // never drains it (refs #507). Without this ceiling, a feed that genuinely
+  // stops answering would hold its last request open and never try again.
+  snapshotInFlightCeilingMs: 30000,
 
   // Grace delay before a scheduled CMD_QUIT fires. Lets React StrictMode's
   // dev double-mount cancel the quit instead of killing a stream the
@@ -145,6 +168,32 @@ export const GRID_LAYOUT = {
 } as const;
 
 /**
+ * Monitor paging
+ *
+ * The Montage and the Monitors screen show `monitorsPerPage` monitors at a
+ * time. A browser opens six connections to one host, so a wall of cameras
+ * queues most of its image requests behind each other and the visible feeds
+ * stay blank - silently, because a queued load reports nothing (refs #507).
+ * A page is the bound that fixes it, and unlike anything derived from scroll
+ * position it holds wherever a tile happens to sit.
+ */
+export const MONITOR_PAGING = {
+  // Offered in Settings next to the number box. 6 matches the per-host
+  // connection limit exactly, so every monitor on a page gets a connection at
+  // once; the larger sizes trade first paint for fewer page turns.
+  sizeOptions: [6, 12, 24] as const,
+
+  // A page size of 0 is off: one page with everything on it, which is what the
+  // app did before paging existed and remains the default.
+  off: 0,
+
+  // Nothing about the app breaks above this, but a "page" of a thousand tiles
+  // is not a page, and it is the ceiling a hand-edited settings blob is
+  // clamped to.
+  maxPageSize: 200,
+} as const;
+
+/**
  * Montage Scroll Pad
  *
  * The edit-mode pad that scrolls the grid when every tile is a drag surface
@@ -202,6 +251,48 @@ export const TIMELINE = {
 
   // Live-event arrival timestamps older than this (ms) are pruned
   liveArrivalTtlMs: 5000,
+} as const;
+
+/** "Around this event" scope: which cameras the context window covers. Lives
+ *  here (not lib/event/event-context.ts, which re-exports it) so that module
+ *  and its dependents can be value-imported without pulling the profile/store
+ *  graph through it - this file imports nothing at all. */
+export type EventContextScope = 'linked' | 'group' | 'filtered' | 'all';
+export const EVENT_CONTEXT_SCOPES: readonly EventContextScope[] = ['linked', 'group', 'filtered', 'all'] as const;
+
+/** "Around this event": the window either side of an anchor event, and the
+ *  ceiling on how much of the answer one request may ask for. */
+export const EVENT_CONTEXT = {
+  /** Selectable windows, in minutes. Rendered as chips, so keep them few. */
+  windowChoices: [1, 5, 10, 15, 30, 60] as const,
+  defaultWindowMinutes: 10,
+  /** Rows one window may return before the list says it truncated. */
+  maxResults: 200,
+  /** Tile counts the Replay setting offers; the events nearest the anchor win
+   *  (refs #534). Each fills whole rows at every grid size (2, 3 and 4 wide). */
+  replayTileChoices: [12, 24, 36] as const,
+  defaultReplayTiles: 12,
+  /** Replay grid sizes offered, and the default. N x N means N columns, with
+   *  N rows fitting the screen at once; the rest of the tiles scroll. */
+  sequenceGridSizes: [2, 3, 4] as const,
+  sequenceDefaultGrid: 3,
+  /** Replay dialog height, in rem, taken by its toolbar and padding, and by
+   *  each tile row's monitor name. From `sm` up the dialog is as wide as its
+   *  block of 16:9 tiles can be while its filled rows fit on screen. */
+  sequenceChromeRem: 3,
+  sequenceRowLabelRem: 1.25,
+  /** The smallest share of the grid's width or height a replay row or column
+   *  can be dragged down to, so no tile vanishes (refs #534). */
+  sequenceMinTrackShare: 0.1,
+  /** Two taps on one Sequence play tile this close together open its event;
+   *  one tap plays it (refs #534). Timed by hand, not `dblclick`, which touch
+   *  WebViews do not fire reliably. */
+  doubleTapMs: 350,
+  /** Above this many monitor ids the request drops the MonitorId filter and
+   *  asks for every camera in the window instead, because ZoneMinder's filter
+   *  URLs cap out near 8KB. Nothing narrows the answer afterwards: a wider
+   *  result is the deliberate trade against failing the request. */
+  maxMonitorIds: 40,
 } as const;
 
 /**
@@ -288,11 +379,32 @@ export const API_PAGINATION = {
  * Recent-events list shown under the live view on the monitor detail page.
  * Count is a per-profile setting; these are its default and clamp bounds.
  */
+/**
+ * Auto-refresh for the Events and Timeline pages, in seconds; 0 is off. The
+ * floor keeps a typo like 1 from polling ZoneMinder every second.
+ */
+export const EVENTS_AUTO_REFRESH = {
+  minSeconds: 10,
+  maxSeconds: 3600,
+  presets: [0, 30, 60],
+} as const;
+
 export const MONITOR_DETAIL_RECENT_EVENTS = {
   defaultCount: 20,
   minCount: 1,
   maxCount: 50,
 } as const;
+
+/**
+ * The most monitors a server can have before continuous MJPEG streaming stops
+ * being a sane default. Browsers and WebViews keep only about six connections
+ * open to one host, and streaming holds one per tile; the count stops at five
+ * so one connection is left for the app's ordinary API calls, which would
+ * otherwise queue behind the streams. Multi-port streaming spreads tiles
+ * across ports and lifts the limit entirely, so it overrides this count
+ * (lib/monitor/view-mode-recommendation.ts).
+ */
+export const STREAMING_MONITOR_LIMIT = 5;
 
 /**
  * The app shell's single scroll container (AppLayout's <main>). Pages without
@@ -319,6 +431,15 @@ export const RETURN_FLASH_MS = 4000;
  *
  * Configuration for the events list display.
  */
+/**
+ * The most bars the event heatmap will draw. A half-typed year in the date
+ * filter (typing the first digit of 2026 leaves 0002) asks it to bucket two
+ * thousand years; the bars would be unreadable long before that, and the
+ * bucket map took the page down with a stack overflow (refs #495). Roughly
+ * five and a half years of daily bars.
+ */
+export const HEATMAP_MAX_BUCKETS = 2000;
+
 export const EVENT_LIST = {
   // Only virtualize lists larger than this threshold.
   // Smaller lists render directly to avoid scroll margin calculation complexity
@@ -362,6 +483,12 @@ export const ZMS_PLAYBACK_BADGE_MS = 5000;
  */
 export const ZMS_STREAM_DEAD_POLLS = 2;
 
+/** Share of an event stream's reported duration past which it counts as played to the end. */
+export const ZMS_EVENT_END_FRACTION = 0.99;
+
+/** Slack after a stream's predicted end before the extra status check, so the check lands after zms has paused. */
+export const ZMS_END_CHECK_MARGIN_MS = 250;
+
 /**
  * How many times the event player restarts a stream zms dropped. A server that
  * fails on the same frame every time would otherwise restart forever; once the
@@ -384,6 +511,9 @@ export const EVENT_FRAME_THUMB_WIDTH = 240;
 
 /** localStorage key holding the event frame carousel's expanded state. */
 export const EVENT_FRAMES_OPEN_STORAGE_KEY = 'zmninja-event-frames-open';
+
+/** localStorage key holding the ZMS player's speed and frame-jump card expanded state. */
+export const ZMS_PLAYBACK_OPTIONS_OPEN_STORAGE_KEY = 'zmninja-zms-playback-options-open';
 
 /**
  * Relative time labels on events (issue #210).
@@ -442,8 +572,14 @@ export const STORAGE_KEYS = {
   // UI section open/closed state
   hoverPreviewOpen: 'zmng-hover-preview-open',
   thumbnailChainOpen: 'zmng-thumbnail-chain-open',
+  /** Nearby replay mode, 'in-order' or 'all' (refs #534). */
+  eventContextReplayGrid: 'zmng-event-context-replay-grid',
   // Prefix, completed with a settings section id (see CollapsibleSection).
   settingsSectionOpenPrefix: 'zmng-settings-section-open-',
+
+  // Prefix, completed with `${surface}-${aggregateId}-${profileId}` (see
+  // ProfileSectionList): whether that server's section is expanded.
+  profileSectionOpenPrefix: 'zmng-profile-section-open-',
 
   // Web crypto fallback salt (versioned: bump suffix to invalidate)
   cryptoSalt: 'zmng_crypto_salt_v1',
@@ -540,11 +676,13 @@ export const UI_INTERACTIONS = {
   // Hover preview enter/exit animation duration (ms)
   previewAnimationMs: 200,
 
-  // Default hover preview width (px)
-  previewWidthPx: 400,
-
   // Hover preview minimum margin from viewport edges (px)
   previewEdgeMarginPx: 12,
+
+  // How much of the window a hover preview fills, in whichever dimension the
+  // aspect ratio binds. Large enough to read a scene at a glance, short of the
+  // fullscreen takeover that filling the window outright reads as.
+  previewWindowFraction: 0.7,
 
   // Pointer movement threshold to cancel a long-press (px)
   moveCancelPx: 8,
@@ -699,6 +837,17 @@ export const ASSISTANT = {
   // Vocabulary changes when someone reconfigures a detector, which is rare, so
   // this is cached for a whole session rather than per turn.
   objectLabelCacheMs: 30 * 60 * 1000,
+  // Monitor names change when someone renames a camera, which is rarer still;
+  // same session-length cache as the object vocabulary (monitor-stage.ts).
+  monitorRosterCacheMs: 30 * 60 * 1000,
+  // Each turn of the previous exchange is trimmed to this many characters
+  // before riding the parse and coverage calls as context (refs #440): a
+  // hint, not a transcript.
+  parseContextCharacters: 240,
+  // A parsed question fans out one list_events per window x monitor
+  // (plan.ts); past this many calls the free tool loop's judgment beats a
+  // mechanical fan-out.
+  maxPlannedToolCalls: 6,
   maxTokens: 1024,
   // The remote path needs its own budget for the same reason the native one
   // above does, and neither of `maxTokens`'s constraints applies here: an
@@ -1033,6 +1182,8 @@ export const MONITOR_NAVIGATION = {
   // How long the slide-transition state stays active after switching monitors,
   // matching the CSS slide animation duration (ms)
   slideAnimationMs: 450,
+  // How long the "back to the first/last monitor" pill stays over the feed (ms)
+  wrapNoticeMs: 1500,
 } as const;
 
 /**

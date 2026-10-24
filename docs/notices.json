@@ -1,5 +1,59 @@
 [
   {
+    "id": "release-2.8.0",
+    "title": "zmNinjaNg 2.7.0: event refresh, camera controls, fixes",
+    "body": "- The Events page now refreshes when you open it, and there is a new option to refresh events\n- Event details now show the event's date and length\n- The app version now appears in the sidebar and in notices\n- Monitors now show camera power and reset controls\n- Improved hovering over the Nearby Events replay grid\n- Viewing Nearby events no longer starts the next event when \"Continue\" is enabled\n- The event filter is now cleared when you view a monitor's events\n- Live view no longer opens in fullscreen in landscape mode when that option is turned off\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.8.0)",
+    "publishedAt": "2026-10-18T20:14:27.781Z",
+    "severity": "info",
+    "link": "https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.8.0",
+    "minAppVersion": "2.8.0"
+  },
+  {
+    "id": "release-2.7.0",
+    "title": "Filter presets, nearby replay, and settings search",
+    "body": "- Added filter presets so you can save and reuse event filters\n- Added nearby replay, which plays events that happened around the same time together, in time order\n- Added a search box to Settings that finds settings even inside collapsed sections\n- Reorganized the Settings page so it is clearer which settings apply to the current server and which apply everywhere\n- Swiping past the first or last monitor in live view now wraps around to the other end\n- The Server page now shows the same storage figures as ZoneMinder's own console, with correct labels\n- Fixed swiping between monitors in live view\n- Fixed the plain white app icon in the Android notification bar\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.7.0)",
+    "publishedAt": "2026-10-04T10:46:16.745Z",
+    "severity": "info",
+    "link": "https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.7.0",
+    "minAppVersion": "2.7.0"
+  },
+  {
+    "id": "release-2.6.0",
+    "title": "Persian language, server grouping, and image fixes",
+    "body": "- Added Persian as an interface language, with right-to-left layout\n- Live Activity, Timeline, and the Dashboard can now group items by server when you view several servers together\n- Dashboard widgets can now show monitors from more than one server\n- Event thumbnails have a toggle to hide their labels, which helps on small screens. The grid star and link now sit below the image\n- Large montages and monitor lists now load in pages, so camera images show up reliably again\n- The whole montage stays visible while you edit its layout\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.6.0)",
+    "publishedAt": "2026-09-25T15:11:45.198Z",
+    "severity": "info",
+    "link": "https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.6.0",
+    "minAppVersion": "2.6.0"
+  },
+  {
+    "id": "release-2.5.0",
+    "title": "Event grouping by server, new filters, playback fixes",
+    "body": "- Events from a few minutes before and after the one you are viewing can now be listed, so you can follow what happened around it.\n- Events can be filtered by whether the cause came from a linked monitor or not.\n- When several servers are shown at once, the event list and event grid are split into a section per server.\n- The profiles screen groups each server into a section you can jump to or collapse.\n- Fixed images not appearing in the montage and the monitor list when a server has many monitors.\n- Fixed live view dropping to the slower stream when go2rtc is used on a server that requires a login.\n- Fixed typing dates in the event filter, which accepted only one character at a time and cleared what was already entered. Date fields now have their own button for opening the picker.\n- Fixed the zoom level staying wrong after leaving full screen on Android.\n- Date pickers and other built-in controls now follow the light or dark theme.\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.5.0)",
+    "publishedAt": "2026-09-20T15:41:44.123Z",
+    "severity": "info",
+    "link": "https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.5.0",
+    "minAppVersion": "2.5.0"
+  },
+  {
+    "id": "release-2.4.0",
+    "title": "Zoom, fullscreen, and startup screen updates",
+    "body": "- Added a setting to choose which screen the app opens on, per profile.\n- Removed the 400% zoom limit on monitors, and zoomed views now load full-size frames so detail stays sharp.\n- Maximizing a monitor no longer sticks, so the app stops opening that monitor in fullscreen next time.\n- Replaced the fullscreen exit strip with a floating translucent close button over the feed.\n- Added Russian as an interface language.\n- Language pickers now list languages in a consistent order with English first.\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.4.0)",
+    "publishedAt": "2026-09-12T09:44:46.163Z",
+    "severity": "info",
+    "link": "https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.4.0",
+    "minAppVersion": "2.4.0"
+  },
+  {
+    "id": "release-2.3.0",
+    "title": "Italian language, fullscreen memory, Android crash fix",
+    "body": "- Added Italian as an interface language.\n- Live monitors and event playback now remember your mute and fullscreen choices, and go fullscreen when you rotate the device.\n- You can now jump straight to fullscreen for a single camera from the montage view.\n- Fixed the montage view freezing on ZoneMinder servers that do not use authentication.\n- Fixed the app crashing on launch on Android.\n- Replaced the unlabelled capture badges with a monitor info popover that also shows the decoding setting.\n- Fixed the direct mode badge showing \"Poller not running\" while the poller was running.\n- The assistant no longer attributes events to a place when no monitor covers it.\n- The assistant handles time questions more accurately, including calendar months, weekday ranges, and follow-up questions that build on the previous answer.\n- The assistant no longer denies a camera exists when you describe it in different words, and a one-off failure is no longer remembered for the rest of the day.\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.3.0)",
+    "publishedAt": "2026-09-05T12:51:18.893Z",
+    "severity": "info",
+    "link": "https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.3.0",
+    "minAppVersion": "2.3.0"
+  },
+  {
     "id": "release-2.2.0",
     "title": "New profile groups, activity view, and fixes",
     "body": "- Added profile groups so you can combine several servers and view them together as one.\n- Added an All Profiles mode that shows monitors and events from every server at once.\n- Added a Live Activity view that shows only the monitors with motion right now.\n- Added an option to turn analysis frames on or off while watching a live stream.\n- Added a per monitor option to force ZMS playback for events that do not play natively.\n- Added the ability to disable a profile so it stays in your list but is skipped everywhere.\n- Icon only buttons now show a label or tooltip when tapped on touch devices.\n- The interface now hides features your ZoneMinder account does not have rights to use.\n- The ZMS Playback label no longer covers the picture while an event plays.\n- Monitors that were deleted on the server no longer appear in the dashboard or the Hide Monitors list.\n- Fixed scrolling inside the Edit Server profile screen.\n- Reordering monitors in Montage on a touchscreen no longer fights with scrolling.\n- Watching a monitor no longer floods a reverse proxy with repeated errors.\n- Event frames now appear below the video instead of above it.\n\n[Full changelog](https://github.com/ZoneMinder/zmNinjaNg/releases/tag/zmNinjaNg-2.2.0)",

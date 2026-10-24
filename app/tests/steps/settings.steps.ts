@@ -9,6 +9,7 @@ let previousBgColor = '';
 let postToggleBgColor = '';
 let previousSettingsHeading = '';
 let notificationToggleState = false;
+let bandwidthModeBefore = false;
 
 // Settings Steps
 Then('I should see settings interface elements', async ({ page }) => {
@@ -22,6 +23,20 @@ Then('I should see settings interface elements', async ({ page }) => {
   const hasSwitches = await page.locator('[role="switch"]').count() > 0;
 
   expect(hasThemeControls || hasLanguageControls || hasSwitches).toBeTruthy();
+});
+
+Then('the Streaming Mode row explains which mode it recommends', async ({ page }) => {
+  const reason = page.getByTestId('settings-view-mode-reason');
+  await expect(reason).toBeVisible({ timeout: testConfig.timeouts.element });
+
+  // The line names the mode this server should start in; the badge with the
+  // matching testid sits beside that mode's label.
+  const text = (await reason.textContent()) ?? '';
+  const match = text.match(/^Recommended: (Streaming|Snapshot)\./);
+  expect(match, `unexpected reason line: ${text}`).not.toBeNull();
+  await expect(
+    page.getByTestId(`settings-view-mode-recommended-${match![1].toLowerCase()}`)
+  ).toBeVisible();
 });
 
 Then('I should see theme selector', async ({ page }) => {
@@ -48,31 +63,11 @@ When('I toggle the theme', async ({ page }) => {
     return window.getComputedStyle(document.body).backgroundColor;
   });
 
-  // Find and click the theme toggle/selector
-  const themeToggle = page.getByTestId('theme-toggle')
-    .or(page.getByRole('button', { name: /theme/i }))
-    .or(page.locator('[data-testid*="theme"]').first());
-  await themeToggle.click();
-  await page.waitForTimeout(500);
-
-  // If it's a dropdown/select, pick an option that differs from the current theme.
-  // Try to find options and click one that is not already selected.
-  const themeOptions = page.getByRole('option').or(page.locator('[data-testid*="theme-option"]'));
-  const optionCount = await themeOptions.count().catch(() => 0);
-  if (optionCount > 0) {
-    // Try each option until we find one that changes the background
-    for (let i = 0; i < optionCount; i++) {
-      const option = themeOptions.nth(i);
-      if (await option.isVisible({ timeout: 500 }).catch(() => false)) {
-        const ariaSelected = await option.getAttribute('aria-selected').catch(() => null);
-        // Skip the currently selected option
-        if (ariaSelected === 'true') continue;
-        await option.click();
-        await page.waitForTimeout(300);
-        break;
-      }
-    }
-  }
+  // The Settings Theme row shares its state with the header toggle
+  // (useTheme). Pick whichever of Light and Dark is not showing now.
+  const isDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+  await page.getByTestId('settings-theme-select').click();
+  await page.getByTestId(`settings-theme-option-${isDark ? 'light' : 'dark'}`).click();
 });
 
 Then('the app background color should change', async ({ page }) => {
@@ -147,21 +142,22 @@ When('I toggle a notification setting', async ({ page }) => {
   const empty = page.getByTestId('notification-settings-empty');
   await expect(container.or(empty).first()).toBeVisible({ timeout: testConfig.timeouts.transition });
 
+  // The scenario is "toggle persists across navigation", so a missing toggle
+  // is a failure of the thing under test, not a reason to skip. Assert it
+  // rather than logging past it.
   const toggle = container.locator('[role="switch"]').first();
-  if (await toggle.isVisible({ timeout: testConfig.timeouts.element }).catch(() => false)) {
-    notificationToggleState = await toggle.isChecked().catch(() => false);
-    await toggle.click();
-    await page.waitForTimeout(300);
-  } else {
-    log.info('E2E: No notification toggles visible', { component: 'e2e' });
-  }
+  await expect(toggle).toBeVisible({ timeout: testConfig.timeouts.element });
+  notificationToggleState = await toggle.isChecked();
+  await toggle.click();
+  // Wait for the flip itself instead of a fixed sleep.
+  await expect
+    .poll(() => toggle.isChecked(), { timeout: testConfig.timeouts.element })
+    .toBe(!notificationToggleState);
 });
 
 Then('the notification toggle state should be preserved', async ({ page }) => {
   const toggle = page.locator('[role="switch"]').first();
-  if (!(await toggle.isVisible().catch(() => false))) {
-    return;
-  }
+  await expect(toggle).toBeVisible({ timeout: testConfig.timeouts.element });
 
   // "I navigate to the ... page" only waits for the URL to change
   // (common.steps.ts), not for the destination route to render. Notifications
@@ -178,17 +174,24 @@ Then('the notification toggle state should be preserved', async ({ page }) => {
 });
 
 When('I toggle bandwidth mode', async ({ page }) => {
-  const bandwidthToggle = page.getByTestId('bandwidth-mode-toggle')
-    .or(page.locator('[role="switch"]').filter({ hasText: /bandwidth/i }))
-    .or(page.locator('text=/bandwidth/i').locator('..').locator('[role="switch"]'));
-  if (await bandwidthToggle.isVisible({ timeout: testConfig.timeouts.element }).catch(() => false)) {
-    await bandwidthToggle.click();
-    await page.waitForTimeout(300);
-  }
+  // The old locator chained three guesses, none of which was the real testid
+  // (`settings-bandwidth-mode-switch`), behind an isVisible probe, so the
+  // toggle was never clicked and the scenario passed anyway.
+  const bandwidthToggle = page.getByTestId('settings-bandwidth-mode-switch');
+  await expect(bandwidthToggle).toBeVisible({ timeout: testConfig.timeouts.element });
+  bandwidthModeBefore = await bandwidthToggle.isChecked();
+  await bandwidthToggle.click();
 });
 
 Then('the bandwidth mode label should update', async ({ page }) => {
-  // Verify that a bandwidth-related label is present (e.g., "Low" or "Normal")
+  // Bandwidth mode drives every polling interval (Polling contract), so the
+  // switch actually changing state is the thing under test. The old assertion
+  // looked for the words "low" or "normal", which label both ends of the
+  // control and are on screen before and after any click.
+  const bandwidthToggle = page.getByTestId('settings-bandwidth-mode-switch');
+  await expect
+    .poll(() => bandwidthToggle.isChecked(), { timeout: testConfig.timeouts.element })
+    .toBe(!bandwidthModeBefore);
   const bandwidthLabel = page.locator('text=/low|normal/i');
   await expect(bandwidthLabel.first()).toBeVisible({ timeout: testConfig.timeouts.element });
   log.info('E2E: Bandwidth mode label visible', { component: 'e2e' });
@@ -294,14 +297,28 @@ When('I clear logs if available', async ({ page }) => {
     .toBe(0);
 });
 
-// Thumbnail fallback chain steps
-When('I expand the Advanced settings section', async ({ page }) => {
-  const trigger = page.getByTestId('settings-section-advanced-toggle');
-  await expect(trigger).toBeVisible({ timeout: testConfig.timeouts.pageLoad });
-  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
-    await trigger.click();
-  }
+// Settings search (refs #531): a collapsed section unmounts its rows, so a
+// match inside one proves the search opens it.
+When('I search settings for {string}', async ({ page }, text: string) => {
+  await page.getByTestId('settings-search-button').click();
+  await page.getByTestId('settings-search-input').fill(text);
+});
+
+When('I clear the settings search', async ({ page }) => {
+  await page.getByTestId('settings-search-clear').click();
+  await expect(page.getByTestId('settings-search-input')).toBeHidden();
+});
+
+Then('the force-disable multiport toggle should be visible', async ({ page }) => {
   await expect(page.getByTestId('settings-force-disable-multiport-switch')).toBeVisible();
+});
+
+Then('the {string} settings section should be hidden', async ({ page }, id: string) => {
+  await expect(page.getByTestId(`settings-section-${id}`)).toBeHidden();
+});
+
+Then('the {string} settings section should be visible', async ({ page }, id: string) => {
+  await expect(page.getByTestId(`settings-section-${id}`)).toBeVisible();
 });
 
 When('I enable the force-disable multiport toggle', async ({ page }) => {
@@ -346,7 +363,15 @@ Then('the log redaction warning should be gone', async ({ page }) => {
   await expect(page.getByTestId('settings-log-redaction-warning')).toHaveCount(0);
 });
 
-// WebRTC STUN toggle (visible only when go2rtc/auto streaming is on, the default)
+// WebRTC STUN toggle (visible only when go2rtc/auto streaming is on, the
+// default), inside the folded Advanced streaming part of the server sub-card.
+When('I expand the Advanced streaming settings', async ({ page }) => {
+  const trigger = page.getByTestId('settings-advanced-streaming-trigger');
+  await expect(trigger).toBeVisible({ timeout: testConfig.timeouts.pageLoad });
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+});
+
 When('I enable the WebRTC STUN toggle', async ({ page }) => {
   const toggle = page.getByTestId('settings-webrtc-use-stun-switch');
   await expect(toggle).toBeVisible({ timeout: testConfig.timeouts.pageLoad });
@@ -429,4 +454,62 @@ Then('the {string} settings section should be expanded', async ({ page }, id: st
   const section = page.getByTestId(`settings-section-${id}`);
   await expect(section.getByTestId(`settings-section-${id}-toggle`)).toHaveAttribute('aria-expanded', 'true');
   await expect(section.locator('.rounded-lg.border.bg-card').first()).toBeVisible();
+});
+
+// Start screen: the picker writes a profile setting, and the index redirect
+// reads it on the next cold start, so the outcome is the route the app lands
+// on rather than anything visible in Settings.
+When('I set the start screen to {string}', async ({ page }, screen: string) => {
+  await page.getByTestId('settings-start-screen-select').click();
+  await page.getByTestId(`settings-start-screen-option-${screen.toLowerCase()}`).click();
+  await expect(page.getByTestId('settings-start-screen-select')).toContainText(new RegExp(screen, 'i'));
+});
+
+When('I restart the app', async ({ page }) => {
+  // The index route, not a reload of the current page: that is where the
+  // start-screen redirect happens.
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+});
+
+Then('the app should open on the {string} page', async ({ page }, route: string) => {
+  await expect(page).toHaveURL(new RegExp(`.*${route}`), { timeout: testConfig.timeouts.transition });
+});
+
+// Layout (refs #536): sections by topic, and server rows headed by the server.
+Then('the settings sections should be General, Live Streaming, Events & Playback, Network, Ninjii and More settings', async ({ page }) => {
+  const sections = page.getByTestId('settings-sections').locator(':scope > section[data-testid]');
+  await expect(sections.first()).toBeVisible({ timeout: testConfig.timeouts.pageLoad });
+  const ids = await sections.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+  expect(ids).toEqual([
+    'settings-section-general',
+    'settings-section-live-streaming',
+    'settings-section-events-playback',
+    'settings-section-network',
+    'settings-section-assistant',
+    'settings-section-more',
+  ]);
+});
+
+Then('the server rows should name no server with one profile selected', async ({ page }) => {
+  await expect(page.getByTestId('settings-server-subcard').first()).toBeVisible({ timeout: testConfig.timeouts.pageLoad });
+  await expect(page.getByTestId('settings-subcard-name')).toHaveCount(0);
+});
+
+When('I turn off fullscreen when turned sideways', async ({ page }) => {
+  const toggle = page.getByTestId('settings-landscape-fullscreen-switch');
+  await expect(toggle).toBeVisible({ timeout: testConfig.timeouts.pageLoad });
+  if (await toggle.isChecked()) await toggle.click();
+  await expect(toggle).not.toBeChecked();
+});
+
+Then('fullscreen when turned sideways should be off', async ({ page }) => {
+  await expect(page.getByTestId('settings-landscape-fullscreen-switch')).not.toBeChecked({
+    timeout: testConfig.timeouts.pageLoad,
+  });
+});
+
+When('I open the {string} link under More settings', async ({ page }, target: string) => {
+  const link = page.getByTestId(`settings-link-${target}`);
+  await link.scrollIntoViewIfNeeded();
+  await link.click();
 });

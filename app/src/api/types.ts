@@ -6,11 +6,21 @@ import { tolerantArray, withFieldCatch } from '../lib/zm/schema-tolerance';
 export interface EventFilters {
   monitorId?: string;
   startDateTime?: string;
+  /** Upper bound on StartDateTime, so a caller can ask for events that began
+   *  before a moment, newest first (refs #534). */
+  startDateTimeMax?: string;
   endDateTime?: string;
   archived?: boolean;
   minAlarmFrames?: number;
   notesRegexp?: string; // REGEXP filter on Notes field (e.g., "detected:" for object detection)
   cause?: string; // Filter by event cause (e.g., "Motion", "Continuous", "Signal", "Forced")
+  /** Drop events whose Cause matches, via ZoneMinder's `Cause NOT REGEXP:`.
+   *  Its own field rather than a sign on `cause`, so a query can keep one
+   *  cause and drop another (refs #493). ZM 1.38.3 partitions a set exactly
+   *  between REGEXP and NOT REGEXP; an unknown operator fails with a 500
+   *  rather than returning everything. A row with a null Cause is dropped by
+   *  an exclusion, since `NULL NOT REGEXP 'x'` is not true in MySQL. */
+  causeExclude?: string;
   // Restrict results to these event IDs via ZM's "Id IN:" filter. Used for the
   // locally-stored favorites concept, which must compose with pagination:
   // passing the IDs to the server keeps totalCount and "Load More" accurate
@@ -149,6 +159,8 @@ export const MonitorSchema = z.object(
   Capturing: z.string().optional(),
   Analysing: z.string().optional(),
   Recording: z.string().optional(),
+  /** 'None' | 'Ondemand' | 'KeyFrames' | 'KeyFrames+Ondemand' | 'Always'. Absent before ZM 1.37. */
+  Decoding: z.string().optional(),
   Enabled: z.coerce.string(),
   LinkedMonitors: z.string().nullable(),
   Triggers: z.string().nullable(),
@@ -739,6 +751,8 @@ export interface Profile {
 // Stream options types
 export interface StreamOptions {
   mode?: 'jpeg' | 'single' | 'stream';
+  /** Stop a jpeg stream after this many frames (ZM 1.38+). */
+  frames?: number;
   scale?: number;
   width?: number;
   height?: number;
@@ -779,9 +793,13 @@ export interface EventCardProps {
   profileId?: ProfileId;
   /** All mode only: the owning profile's display name, for a chip. */
   profileChip?: string;
+  /** The event's monitor's ServerId, for the download button's multi-server
+   *  portal routing (refs #494). */
+  monitorServerId?: string | null;
   thumbnailUrls: string[];
   largeThumbnailUrls?: string[];
-  objectFit?: React.CSSProperties['objectFit'];
+  /** Off hides the text drawn over the thumbnail (refs #525). Defaults to on. */
+  showThumbnailLabels?: boolean;
   thumbnailWidth: number;
   thumbnailHeight: number;
   tags?: Tag[];
@@ -919,3 +937,31 @@ export type TagData = z.infer<typeof TagDataSchema>;
 export type TagEventMapping = z.infer<typeof TagEventMappingSchema>;
 export type TagsResponse = z.infer<typeof TagsResponseSchema>;
 export type EventTagsResponse = z.infer<typeof EventTagsResponseSchema>;
+
+// Notification registration (Direct ZM push mode; ZoneMinder PR #4685).
+// The endpoint is new enough that a server without it, or a proxy answering
+// 200 with HTML, is a realistic response here. Id stays strict: a fallback
+// there would invent a registration the server does not have, and
+// notificationId is what the settings store persists as proof of success.
+export const ZMNotificationSchema = z.object(
+  withFieldCatch({
+    Id: z.coerce.number(),
+    UserId: z.coerce.number().nullable(),
+    Token: z.string(),
+    Platform: z.enum(['android', 'ios', 'web']),
+    MonitorList: z.string().nullable(),
+    Interval: z.coerce.number(),
+    PushState: z.enum(['enabled', 'disabled']),
+    AppVersion: z.string().nullable(),
+    BadgeCount: z.coerce.number(),
+    LastNotifiedAt: z.string().nullable(),
+    CreatedOn: z.string(),
+    UpdatedOn: z.string(),
+  }, ['Id']),
+);
+
+export const ZMNotificationResponseSchema = z.object({
+  notification: z.object({ Notification: ZMNotificationSchema }),
+});
+
+export type ZMNotificationResponse = z.infer<typeof ZMNotificationResponseSchema>;

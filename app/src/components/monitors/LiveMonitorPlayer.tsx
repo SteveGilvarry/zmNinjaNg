@@ -20,6 +20,7 @@ import { useSettingsStore } from '../../stores/settings';
 import { monitorCacheKey } from '../../stores/monitors';
 import { useGo2RTCStream } from '../../hooks/useGo2RTCStream';
 import { useMonitorStream } from '../../hooks/useMonitorStream';
+import { useFreshAccessToken } from '../../hooks/useFreshAccessToken';
 import { tunedStreamOptions } from '../../lib/monitor/stream-tuning';
 import { useVisibilityResume } from '../../hooks/useVisibilityResume';
 import { log, LogLevel } from '../../lib/logger';
@@ -32,7 +33,9 @@ import {
   GO2RTC_FREEZE_RESET_S,
   GO2RTC_RETRY_INTERVAL_MIN,
 } from '../../lib/zmninja-ng-constants';
+import { ZMS_FULL_SCALE } from '../../lib/zm/zm-constants';
 import { Button } from '../ui/button';
+import { Skeleton } from '../ui/skeleton';
 import { VideoOff, ShieldOff } from 'lucide-react';
 import { usePermissions } from '../../hooks/usePermissions';
 import { canViewStream } from '../../lib/permissions/zm-permissions';
@@ -98,18 +101,27 @@ export type PlayerViewState =
   | 'mjpeg-placeholder'
   | 'mse-playing'
   | 'mjpeg'
+  | 'awaiting-frame'
   | 'no-video';
 
 export function derivePlayerViewState(input: {
   isWebRTC: boolean;
   hasVideoFrames: boolean;
   hasMjpegFrame: boolean;
+  /**
+   * The MJPEG element is mounted on a src and nothing has errored, so a picture
+   * is still on its way - either the first one, or a replacement after a resume
+   * withdrew the last. Separates a tile that is waiting from one that has
+   * failed; they used to render identically (refs #507).
+   */
+  isAwaitingFrame?: boolean;
 }): PlayerViewState {
   if (input.isWebRTC) {
     if (input.hasVideoFrames) return 'mse-playing';
     return input.hasMjpegFrame ? 'mjpeg-placeholder' : 'connecting';
   }
-  return input.hasMjpegFrame ? 'mjpeg' : 'no-video';
+  if (input.hasMjpegFrame) return 'mjpeg';
+  return input.isAwaitingFrame ? 'awaiting-frame' : 'no-video';
 }
 
 export interface LiveMonitorPlayerProps {
@@ -130,6 +142,9 @@ export interface LiveMonitorPlayerProps {
   showControls?: boolean;
   externalMediaRef?: React.RefObject<HTMLImageElement | HTMLVideoElement | null>;
   muted?: boolean;
+  /** User mute/unmute through the native controls (Go2RTC only), for callers
+   *  that persist the choice (refs #463). */
+  onMutedChange?: (muted: boolean) => void;
   onLoad?: () => void;
   /** Called when the effective streaming protocol changes (e.g., 'MSE', 'WebRTC', 'MJPEG') */
   onProtocolChange?: (protocol: string) => void;
@@ -148,6 +163,15 @@ export interface LiveMonitorPlayerProps {
    * Defaults to false (montage tiles share the cache).
    */
   bypassGo2rtcFailureCache?: boolean;
+  /**
+   * Ask ZM for the monitor's own frame size instead of the profile's Stream
+   * scale, because the user has zoomed into this picture and magnifying a
+   * downscaled frame only magnifies the downscaling. Set while the view is
+   * zoomed and cleared on reset, which re-opens the stream each way. A no-op
+   * on the go2rtc/WebRTC path, which is already served at the camera's own
+   * resolution (refs #478).
+   */
+  fullResolution?: boolean;
   /**
    * Ask ZM for a cheaper MJPEG stream than the owning profile normally wants
    * (All-mode "reduced" stream tuning, refs #337). The caller decides: the
@@ -187,15 +211,21 @@ function LegacyLiveMonitorPlayer({
   showControls = false,
   externalMediaRef,
   muted = true,
+  onMutedChange,
   onLoad,
   onProtocolChange,
   forceViewMode,
   bypassGo2rtcFailureCache = false,
   reduceStream = false,
+  fullResolution = false,
   paused = false,
 }: LiveMonitorPlayerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
+  // The API token rides on the go2rtc WebSocket: a server that proxies go2rtc
+  // behind ZoneMinder's authentication (ZM_GO2RTC_PATH on the web server)
+  // has nothing else to check, since the app holds no session cookie.
+  const { token: go2rtcToken, isFresh: go2rtcTokenFresh } = useFreshAccessToken(profileId ?? profile?.id);
   const rawSettings = useSettingsStore(
     useShallow((state) => state.profileSettings[profile?.id || ''])
   );
@@ -300,12 +330,15 @@ function LegacyLiveMonitorPlayer({
   const go2rtcStream = useGo2RTCStream({
     go2rtcUrl: profile?.go2rtcUrl || '',
     monitorId: monitor.Id,
-    channel: monitor.StreamChannel || 0,
+    channel: monitor.StreamChannel,
+    rtspServer: ['1', 'true'].includes(String(monitor.RTSPServer ?? '').toLowerCase()),
+    token: go2rtcToken ?? undefined,
     containerRef,
     protocols: rawSettings?.webrtcProtocols,
     expectedHost: portalHost,
-    enabled: streamingMethod === 'webrtc' && !!profile?.go2rtcUrl && !go2rtcFailed && !paused && !streamDenied,
+    enabled: streamingMethod === 'webrtc' && !!profile?.go2rtcUrl && !go2rtcFailed && !paused && !streamDenied && go2rtcTokenFresh,
     muted,
+    onMutedChange,
     controls: showControls,
     useStun: rawSettings?.webrtcUseStun ?? false,
   });
@@ -508,6 +541,10 @@ function LegacyLiveMonitorPlayer({
   // Reset the freeze counters, clear any latched permanent MJPEG fallback,
   // and nudge the WebRTC stream to retry. The MJPEG visibility resume is
   // handled inside useMonitorStream. refs #150
+  // Gated, not just short-circuited in the body. Without the gate every tile
+  // registered a Capacitor appStateChange listener whatever it was playing,
+  // so a montage of 76 tiles made 76 bridge registrations and one
+  // background round trip was delivered 76 times over (refs #507).
   const go2rtcRetry = go2rtcStream.retry;
   useVisibilityResume(() => {
     if (streamingMethod !== 'webrtc') return;
@@ -527,18 +564,24 @@ function LegacyLiveMonitorPlayer({
     if (go2rtcStream.state === 'error' || go2rtcStream.state === 'disconnected') {
       go2rtcRetry();
     }
-  });
+  }, { enabled: streamingMethod === 'webrtc' });
 
   const mjpegStream = useMonitorStream({
     monitorId: monitor.Id,
     serverId: monitor.ServerId,
     streamOptions: tunedStreamOptions(
-      { maxfps: rawSettings?.streamMaxFps, scale: rawSettings?.streamScale },
-      reduceStream,
+      {
+        maxfps: rawSettings?.streamMaxFps,
+        scale: fullResolution ? ZMS_FULL_SCALE : rawSettings?.streamScale,
+      },
+      // A zoomed picture is one the user is reading detail off, so the economy
+      // ceiling stands down for as long as they are in it.
+      reduceStream && !fullResolution,
     ),
     enabled: (effectiveStreamingMethod === 'mjpeg' || showMjpegPlaceholder) && !paused && !streamDenied,
     viewModeOverride: forceViewMode,
     profileId,
+    decoding: monitor.Decoding,
   });
 
   // Track MJPEG image error state. Clear it whenever a new connection is minted
@@ -689,10 +732,17 @@ function LegacyLiveMonitorPlayer({
   // PlayerViewState doc comment for the state machine and what drives each
   // transition. showMjpegPlaceholder (used above by the stream hooks/effects)
   // is retained as an input; the error overlay stays a direct status check.
+  // The element is on a src and has not errored, so bytes are still coming. The
+  // <img> itself stays hidden until it loads - revealing a half-loaded element
+  // is exactly what paints WebKit's broken-image glyph - so only the
+  // placeholder behind it changes (refs #507, #352).
+  const isAwaitingFrame = showMjpegElement && !hasMjpegFrame;
+
   const viewState = derivePlayerViewState({
     isWebRTC,
     hasVideoFrames: hasLiveVideoFrames,
     hasMjpegFrame,
+    isAwaitingFrame,
   });
 
   if (streamDenied) {
@@ -709,8 +759,21 @@ function LegacyLiveMonitorPlayer({
 
   return (
     <div className="relative w-full h-full" data-testid="video-player">
-      {/* VideoOff placeholder: waiting for video (WebRTC negotiating with no
-          placeholder frame, or MJPEG with no frame yet / errored). */}
+      {/* Still waiting on the first picture: a quiet skeleton, never the VideoOff
+          icon an errored tile shows. On a montage of many tiles the browser
+          allows six connections per host, so most tiles wait a long time, and
+          rendering that wait as the failure state made a slow grid read as a
+          broken one (refs #507). The <img> above stays hidden until it loads -
+          showing a half-loaded element is what paints the broken-image glyph. */}
+      {viewState === 'awaiting-frame' && (
+        <Skeleton
+          className="absolute inset-0 rounded-none bg-muted/30"
+          data-testid="video-player-awaiting-frame"
+        />
+      )}
+
+      {/* VideoOff placeholder: no video to show (WebRTC negotiating with no
+          placeholder frame, or MJPEG that has errored). */}
       {(viewState === 'connecting' || viewState === 'no-video') && (
         <div className="absolute inset-0 flex items-center justify-center bg-muted/30" data-testid="video-player-loading">
           <VideoOff className="h-8 w-8 text-muted-foreground/40" />
