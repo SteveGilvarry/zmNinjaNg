@@ -20,14 +20,26 @@ vi.mock('../../../api/store-gates', () => import('../../../tests/fake-store-gate
 vi.mock('../../../lib/security/secureStorage', () => import('../../../tests/fake-secure-storage'));
 
 const acquireCalls: Array<{ profileId: string; monitorId: string }> = [];
+// By default the start never settles, so the player stays in its connecting
+// state and no WebRTC or HLS code runs. The WebRTC tests swap in a session.
+const neverStarts = () => new Promise<never>(() => {});
+let startSession: () => Promise<unknown> = neverStarts;
 vi.mock('../../../lib/v3-live-session', () => ({
-  // Never settles, so the player stays in its connecting state and no
-  // WebRTC or HLS code runs.
   acquireLiveSession: (_client: unknown, profileId: string, monitorId: string) => {
     acquireCalls.push({ profileId, monitorId });
-    return new Promise(() => {});
+    return startSession();
   },
   releaseLiveSession: vi.fn(),
+  forgetLiveSessionStart: vi.fn(),
+}));
+
+interface WebRTCCallbacks { onTrack?: () => void; onError?: (e: Error) => void }
+const connections: WebRTCCallbacks[] = [];
+vi.mock('../../../lib/v3-webrtc', () => ({
+  connectV3WebRTC: (_url: string, _video: unknown, callbacks: WebRTCCallbacks) => {
+    connections.push(callbacks);
+    return { close: vi.fn() };
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -221,5 +233,53 @@ describe('V3LiveMonitorPlayer view mode and pause', () => {
 
     await waitFor(() => expect(acquireCalls).toEqual([{ profileId: 'p1', monitorId: '3' }]));
     expect(screen.queryByTestId('v3-snapshot-image')).not.toBeInTheDocument();
+  });
+});
+
+describe('V3LiveMonitorPlayer when WebRTC drops', () => {
+  beforeEach(() => {
+    acquireCalls.length = 0;
+    connections.length = 0;
+    startSession = async () => ({
+      monitor_id: 3, status: 'started', hls_playlist: null, webrtc_signaling: '/api/v3/live/3/webrtc/ws',
+    });
+    // jsdom has no media playback; the player only needs play() to resolve.
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    startSession = neverStarts;
+    vi.restoreAllMocks();
+    resetProfileFixture();
+    resetFakeStoreGates();
+  });
+
+  it('reconnects WebRTC instead of switching to HLS when a stream that was playing drops', async () => {
+    // iOS suspends the app in the background and its sockets close. On return
+    // every montage tile used to fall back to HLS for good and fail.
+    installAccount('View');
+    seedProfiles([profile]);
+    renderPlayer();
+    await waitFor(() => expect(connections).toHaveLength(1));
+
+    act(() => connections[0].onTrack?.());
+    act(() => connections[0].onError?.(new Error('Signaling socket closed')));
+
+    await waitFor(() => expect(connections).toHaveLength(2), { timeout: 3000 });
+    expect(acquireCalls).toHaveLength(2);
+    expect(screen.queryByText('Stream unavailable')).not.toBeInTheDocument();
+  });
+
+  it('still falls back to HLS when WebRTC fails before any video arrives', async () => {
+    // jsdom can play no HLS either, so the fallback ends at the failure tile.
+    installAccount('View');
+    seedProfiles([profile]);
+    renderPlayer();
+    await waitFor(() => expect(connections).toHaveLength(1));
+
+    act(() => connections[0].onError?.(new Error('Signaling socket error')));
+
+    expect(await screen.findByText('Stream unavailable')).toBeVisible();
+    expect(connections).toHaveLength(1);
   });
 });

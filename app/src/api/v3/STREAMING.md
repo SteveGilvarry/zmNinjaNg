@@ -67,6 +67,11 @@ hls.js fetches with XHR, which the WebView CORS-checks. zm-api's allowlist has n
 Android's WebView has no built-in HLS, so HLS there still needs zm-api to allow
 the app's origin.
 
+A WebRTC stream that drops after a track arrived (iOS closes sockets while the
+app is suspended) reconnects WebRTC, forcing a fresh start call, up to
+`V3_WEBRTC_MAX_RECONNECTS` times in a row. Only a stream that never got video
+falls back to HLS.
+
 ## Snapshot — `GET /api/v3/monitors/{monitor_id}/snapshot`
 
 `image/jpeg`, media auth (header or `?token=`), 2s server cache (bust with

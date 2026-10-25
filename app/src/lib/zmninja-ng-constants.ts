@@ -1399,6 +1399,12 @@ export const V3_WEBRTC_FRAME_TIMEOUT_S = 14;
 /** How often to poll the v3 <video> for an actually-decoded, advancing frame (ms). */
 export const V3_WEBRTC_FRAME_POLL_MS = 250;
 
+/** Pause before reconnecting a v3 WebRTC stream that dropped after it had video (ms). */
+export const V3_WEBRTC_RECONNECT_DELAY_MS = 1000;
+
+/** Reconnects in a row a dropped v3 stream tries before falling back to HLS. */
+export const V3_WEBRTC_MAX_RECONNECTS = 3;
+
 /**
  * Discovery Timeouts
  *
