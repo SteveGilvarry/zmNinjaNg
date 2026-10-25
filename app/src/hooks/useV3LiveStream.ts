@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from 'react';
 import Hls from 'hls.js';
+import { prefersNativeHls } from '../lib/v3-hls';
 import { acquireLiveSession, releaseLiveSession } from '../lib/v3-live-session';
 import { connectV3WebRTC, type V3WebRTCHandle } from '../lib/v3-webrtc';
 import { v3WebSocketUrl, v3HlsManifestUrl, withToken } from '../lib/v3-url-builder';
@@ -87,8 +88,9 @@ export function useV3LiveStream({
       setProtocol('HLS');
       setStatus('hls');
 
-      // Safari/iOS play HLS natively; token must ride in the query string there.
-      if (video.canPlayType('application/vnd.apple.mpegurl') && !Hls.isSupported()) {
+      // The built-in player on iOS, where hls.js is CORS-blocked (lib/v3-hls).
+      // The token rides in the playlist's query string.
+      if (prefersNativeHls(video)) {
         video.src = v3HlsManifestUrl(baseUrl, hlsPath, token);
         video.play().catch(() => { /* autoplay may require mute; video is muted */ });
         return;

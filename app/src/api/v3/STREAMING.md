@@ -58,7 +58,14 @@ The media playlist references segments (`init.mp4`, `segment_NNNNN.m4s`) by
 relative path, so hls.js's header-based `xhrSetup` covers playlist + segments.
 → Use hls.js with an `xhrSetup` that adds the bearer header (covers playlist +
 segments). For native HLS (`<video src>` on Safari/iOS) headers aren't possible,
-so append `?token=` to the manifest (segment-level token is a known limitation).
+so append `?token=` to the manifest. zm-api signs every segment and init URL in
+both live and event playlists (`?st=...`), so the manifest token is enough.
+
+hls.js fetches with XHR, which the WebView CORS-checks. zm-api's allowlist has no
+`capacitor://localhost`, so in the iOS app hls.js fails; `prefersNativeHls`
+(`lib/v3-hls.ts`) sends iOS to the built-in player, which is not CORS-checked.
+Android's WebView has no built-in HLS, so HLS there still needs zm-api to allow
+the app's origin.
 
 ## Snapshot — `GET /api/v3/monitors/{monitor_id}/snapshot`
 
