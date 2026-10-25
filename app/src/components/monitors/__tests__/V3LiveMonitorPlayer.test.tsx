@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 vi.mock('../../../api/store-gates', () => import('../../../tests/fake-store-gates'));
@@ -57,13 +57,20 @@ function installAccount(stream: string | undefined) {
   installApiClient(profile.id, Object.assign(fakeApiClient(routes), { backend: 'zmapi-v3' }));
 }
 
-function renderPlayer(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+type PlayerProps = Partial<React.ComponentProps<typeof V3LiveMonitorPlayer>>;
+
+function renderPlayer(
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  props: PlayerProps = { forceViewMode: 'streaming' },
+) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <V3LiveMonitorPlayer monitor={monitor} profile={profile} />
+      <V3LiveMonitorPlayer monitor={monitor} profile={profile} {...props} />
     </QueryClientProvider>,
   );
 }
+
+const freshClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
 describe('V3LiveMonitorPlayer stream permission', () => {
   beforeEach(() => {
@@ -124,5 +131,95 @@ describe('V3LiveMonitorPlayer stream permission', () => {
 
     await waitFor(() => expect(acquireCalls).toEqual([{ profileId: 'p1', monitorId: '3' }]));
     expect(screen.queryByText('monitors.stream_permission_denied')).not.toBeInTheDocument();
+  });
+});
+
+describe('V3LiveMonitorPlayer view mode and pause', () => {
+  beforeEach(() => {
+    acquireCalls.length = 0;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetProfileFixture();
+    resetFakeStoreGates();
+  });
+
+  const snapshotSrc = () => screen.getByTestId('v3-snapshot-image').getAttribute('src') ?? '';
+
+  it('shows a still from the snapshot endpoint in Snapshot mode and opens no live session', async () => {
+    // Snapshot is the default Streaming Mode, so a Monitors page full of cards
+    // must not open one live session per card.
+    installAccount('View');
+    seedProfiles([profile]);
+
+    renderPlayer(freshClient(), {});
+
+    const src = new URL((await screen.findByTestId('v3-snapshot-image')).getAttribute('src')!);
+    expect(src.origin + src.pathname).toBe('https://api.example/api/v3/monitors/3/snapshot');
+    expect(src.searchParams.get('token')).toBe('access-p1');
+    expect(acquireCalls).toEqual([]);
+  });
+
+  it('refreshes the still at the snapshot interval once the last one has loaded', async () => {
+    installAccount('View');
+    seedProfiles([profile], { settings: { p1: { snapshotRefreshInterval: 2 } } });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    renderPlayer(freshClient(), {});
+    const first = (await screen.findByTestId('v3-snapshot-image')).getAttribute('src');
+
+    fireEvent.load(screen.getByTestId('v3-snapshot-image'));
+    act(() => { vi.advanceTimersByTime(2000); });
+
+    expect(snapshotSrc()).not.toBe(first);
+    expect(new URL(snapshotSrc()).pathname).toBe('/api/v3/monitors/3/snapshot');
+  });
+
+  it('does not replace a still that is still loading', async () => {
+    // Reassigning a pending <img src> cancels the load, so a slow server would
+    // never finish one (the legacy snapshot path learned this in refs #507).
+    installAccount('View');
+    seedProfiles([profile], { settings: { p1: { snapshotRefreshInterval: 2 } } });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    renderPlayer(freshClient(), {});
+    const first = (await screen.findByTestId('v3-snapshot-image')).getAttribute('src');
+
+    act(() => { vi.advanceTimersByTime(4000); });
+
+    expect(snapshotSrc()).toBe(first);
+  });
+
+  it('stops refreshing a paused snapshot tile', async () => {
+    installAccount('View');
+    seedProfiles([profile], { settings: { p1: { snapshotRefreshInterval: 2 } } });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    renderPlayer(freshClient(), { paused: true });
+    const first = (await screen.findByTestId('v3-snapshot-image')).getAttribute('src');
+
+    fireEvent.load(screen.getByTestId('v3-snapshot-image'));
+    act(() => { vi.advanceTimersByTime(6000); });
+
+    expect(snapshotSrc()).toBe(first);
+  });
+
+  it('opens no live session for a paused streaming tile', async () => {
+    installAccount('View');
+    seedProfiles([profile]);
+
+    renderPlayer(freshClient(), { forceViewMode: 'streaming', paused: true });
+
+    await screen.findByTestId('v3-live-video');
+    await act(async () => {});
+    expect(acquireCalls).toEqual([]);
+  });
+
+  it('streams live when the profile is set to Streaming mode', async () => {
+    installAccount('View');
+    seedProfiles([profile], { settings: { p1: { viewMode: 'streaming' } } });
+
+    renderPlayer(freshClient(), {});
+
+    await waitFor(() => expect(acquireCalls).toEqual([{ profileId: 'p1', monitorId: '3' }]));
+    expect(screen.queryByTestId('v3-snapshot-image')).not.toBeInTheDocument();
   });
 });

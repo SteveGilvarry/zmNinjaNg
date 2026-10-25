@@ -64,3 +64,10 @@ so append `?token=` to the manifest (segment-level token is a known limitation).
 
 `image/jpeg`, media auth (header or `?token=`), 2s server cache (bust with
 `?timestamp=`). 404 if no keyframe within 5s.
+
+`V3LiveMonitorPlayer` uses this in Snapshot mode, the default Streaming Mode,
+through `hooks/useV3Snapshot.ts`. It re-requests the still every
+`snapshotRefreshInterval` seconds and skips a tick while the previous still is
+still loading. Snapshot mode and paused tiles open no live session. The still
+is full resolution (about 1 MB from a 4K camera) because the endpoint has no
+size parameter yet.
