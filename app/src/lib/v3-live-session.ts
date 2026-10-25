@@ -70,6 +70,18 @@ export function acquireLiveSession(
 }
 
 /**
+ * Drop the cached start for a monitor, so the next acquire asks the server
+ * again. Used after a stream drops: the server may have ended the session
+ * while the app was suspended, and reusing the old answer would reconnect to
+ * nothing. A session that is still running answers the new start with a
+ * conflict, which startLive treats as success.
+ */
+export function forgetLiveSessionStart(profileId: ProfileId, monitorId: string): void {
+  const entry = sessions.get(monitorCacheKey(profileId, monitorId));
+  if (entry) entry.startPromise = null;
+}
+
+/**
  * Release a previously acquired session. When the last consumer releases, the
  * server-side session is stopped after a short debounce (so a remount reuses it).
  */

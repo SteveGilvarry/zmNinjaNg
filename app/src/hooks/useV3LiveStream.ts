@@ -4,15 +4,17 @@
  * WebRTC-first with HLS fallback (see api/v3/STREAMING.md):
  *   1. POST /live/{id}/start to spin up the session.
  *   2. Open the WebRTC signaling socket; if no video frame arrives within the
- *      timeout (or it errors), tear it down and fall back to HLS.
+ *      timeout (or it errors), tear it down and fall back to HLS. A stream
+ *      that already had video and then drops (iOS closes sockets while the app
+ *      is suspended) reconnects WebRTC instead, up to a few times in a row.
  *   3. HLS via hls.js (Bearer header) where supported, native HLS otherwise.
  *   4. DELETE /live/{id}/stop on teardown.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { prefersNativeHls } from '../lib/v3-hls';
-import { acquireLiveSession, releaseLiveSession } from '../lib/v3-live-session';
+import { acquireLiveSession, forgetLiveSessionStart, releaseLiveSession } from '../lib/v3-live-session';
 import { connectV3WebRTC, type V3WebRTCHandle } from '../lib/v3-webrtc';
 import { v3WebSocketUrl, v3HlsManifestUrl, withToken } from '../lib/v3-url-builder';
 import { useAuthStore } from '../stores/auth';
@@ -23,6 +25,8 @@ import {
   V3_WEBRTC_CONNECT_TIMEOUT_S,
   V3_WEBRTC_FRAME_TIMEOUT_S,
   V3_WEBRTC_FRAME_POLL_MS,
+  V3_WEBRTC_MAX_RECONNECTS,
+  V3_WEBRTC_RECONNECT_DELAY_MS,
 } from '../lib/zmninja-ng-constants';
 
 export type V3StreamStatus = 'idle' | 'connecting' | 'webrtc' | 'hls' | 'error';
@@ -56,6 +60,10 @@ export function useV3LiveStream({
   const [status, setStatus] = useState<V3StreamStatus>('idle');
   const [protocol, setProtocol] = useState<'WebRTC' | 'HLS' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Bumping this re-runs the effect, which is how a dropped stream reconnects.
+  const [reconnectRun, setReconnectRun] = useState(0);
+  // Reconnects since video last played; reset once frames flow again.
+  const reconnectsRef = useRef(0);
 
   useEffect(() => {
     if (!enabled || !monitorId || !baseUrl) return;
@@ -65,7 +73,11 @@ export function useV3LiveStream({
     let hls: Hls | null = null;
     let frameTimer: ReturnType<typeof setTimeout> | null = null;
     let framePoll: ReturnType<typeof setInterval> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let sessionStarted = false;
+    // A track arrived, so WebRTC works on this network and a later error is a
+    // drop rather than a reason to give up on it.
+    let gotTrack = false;
 
     const video = videoRef.current;
     if (!video) return;
@@ -122,6 +134,23 @@ export function useV3LiveStream({
       });
     };
 
+    const reconnectOrFallBack = () => {
+      if (cancelled) return;
+      const reconnecting = gotTrack || reconnectsRef.current > 0;
+      if (!reconnecting || reconnectsRef.current >= V3_WEBRTC_MAX_RECONNECTS) {
+        void startHlsFallback();
+        return;
+      }
+      reconnectsRef.current += 1;
+      log.api('v3 WebRTC dropped; reconnecting', LogLevel.INFO, { monitorId, attempt: reconnectsRef.current });
+      clearFrameTimer();
+      webrtc?.close();
+      webrtc = null;
+      setStatus('connecting');
+      forgetLiveSessionStart(profileId, monitorId);
+      reconnectTimer = setTimeout(() => setReconnectRun((n) => n + 1), V3_WEBRTC_RECONNECT_DELAY_MS);
+    };
+
     const tryWebRTC = (signalingPath: string, token: string | null) => {
       // The /webrtc/ws upgrade is auth-gated; a browser WebSocket can't send an
       // Authorization header, so the JWT must ride in the query string.
@@ -144,6 +173,7 @@ export function useV3LiveStream({
       // playback and poll for an actually-decoded, advancing frame.
       webrtc = connectV3WebRTC(wsUrl, video, {
         onTrack: () => {
+          gotTrack = true;
           video.play().catch(() => { /* muted autoplay should succeed; ignore */ });
           // Track is up: extend to the longer frame deadline for the decode.
           if (frameTimer) clearTimeout(frameTimer);
@@ -157,6 +187,7 @@ export function useV3LiveStream({
             if (cancelled) return;
             if (video.videoWidth > 0 && video.readyState >= 2 && !video.paused) {
               clearFrameTimer();
+              reconnectsRef.current = 0;
               setStatus('webrtc');
             } else if (video.paused) {
               // Retry play in case the first attempt was rejected before data.
@@ -165,7 +196,7 @@ export function useV3LiveStream({
           }, V3_WEBRTC_FRAME_POLL_MS);
         },
         onReady: () => log.api('v3 WebRTC ready', LogLevel.DEBUG, { monitorId }),
-        onError: () => { void startHlsFallback(); },
+        onError: reconnectOrFallBack,
       });
     };
 
@@ -194,12 +225,13 @@ export function useV3LiveStream({
     return () => {
       cancelled = true;
       clearFrameTimer();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       webrtc?.close();
       if (hls) { hls.destroy(); hls = null; }
       if (video) { try { video.removeAttribute('src'); video.srcObject = null; } catch { /* ignore */ } }
       if (sessionStarted) releaseLiveSession(profileId, monitorId);
     };
-  }, [enabled, profileId, monitorId, baseUrl, videoRef]);
+  }, [enabled, profileId, monitorId, baseUrl, videoRef, reconnectRun]);
 
   return { status, protocol, error };
 }
