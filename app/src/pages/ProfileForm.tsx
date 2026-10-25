@@ -15,7 +15,7 @@ import { Label } from '../components/ui/label';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card';
 import { useProfileStore } from '../stores/profile';
 import type { ApiClient } from '../api/client';
-import type { LoginResponse } from '../api/types';
+import type { BackendKind, LoginResponse } from '../api/types';
 import { createStoreApiClient } from '../api/store-gates';
 import { asProfileId } from '../api/types';
 import { streamUrlUnconfirmed, discoverUrls, DiscoveryError } from '../services/discovery';
@@ -217,6 +217,7 @@ export default function ProfileForm() {
       // No frame confirmed the stream path (refs #603, #613).
       let cgiUrlGuessed = false;
       let cgiUrlUnverified = false;
+      let discoveredBackend: BackendKind | undefined;
 
       if (showManualUrls) {
         // Manual URL entry mode
@@ -273,6 +274,7 @@ export default function ProfileForm() {
         discoveredLogin = discovered.loginResponse;
         cgiUrlGuessed = streamUrlUnconfirmed(discovered);
         cgiUrlUnverified = discovered.cgiUrlVerified === false;
+        discoveredBackend = discovered.backend;
         log.profileForm('URLs discovered', LogLevel.INFO, { portalUrl: confirmedPortalUrl, apiUrl, cgiUrl });
       }
 
@@ -358,6 +360,8 @@ export default function ProfileForm() {
         isDefault: isFirstProfile,
         go2rtcUrl: go2rtcPath || undefined,
         ...(cgiUrlGuessed ? { cgiUrlGuessed: true } : {}),
+        // Known only when discovery found zm-api; otherwise the session probe decides.
+        ...(discoveredBackend ? { backend: discoveredBackend } : {}),
       }, profileId);
       log.profileForm('Profile created', LogLevel.INFO, { profileName: finalProfileName, profileId });
 

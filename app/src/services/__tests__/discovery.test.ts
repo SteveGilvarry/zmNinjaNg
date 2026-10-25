@@ -442,3 +442,46 @@ describe('discovery checks the streaming URL with a frame', () => {
     expect(httpGet).not.toHaveBeenCalled();
   });
 });
+
+describe('discovering a zm-api (v3) server', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** A host where only zm-api answers: legacy paths 404, the health check is 200. */
+  function zmApiOnlyAt(origin: string) {
+    const calls: Array<{ base: string; path: string }> = [];
+    vi.mocked(createStoreApiClient).mockImplementation((base: string) => ({
+      get: vi.fn(async (path: string) => {
+        calls.push({ base, path });
+        if (base === origin && path === '/api/v3/server/health_check') return { status: 200, data: {} };
+        throw Object.assign(new Error('Not Found'), { status: 404 });
+      }),
+    }) as unknown as ApiClient);
+    return calls;
+  }
+
+  it('finds zm-api by its health check when no CakePHP API answers', async () => {
+    const calls = zmApiOnlyAt('http://zm.example.com:8080');
+
+    const result = await discoverZoneminder('http://zm.example.com:8080');
+
+    expect(result).toEqual({
+      portalUrl: 'http://zm.example.com:8080',
+      apiUrl: 'http://zm.example.com:8080',
+      cgiUrl: 'http://zm.example.com:8080',
+      cgiUrlSource: 'server',
+      backend: 'zmapi-v3',
+    });
+    expect(calls.at(-1)).toEqual({ base: 'http://zm.example.com:8080', path: '/api/v3/server/health_check' });
+  });
+
+  it('tries HTTPS then HTTP for zm-api when the address has no scheme', async () => {
+    zmApiOnlyAt('http://zm.example.com:8080');
+
+    const result = await discoverZoneminder('zm.example.com:8080');
+
+    expect(result.apiUrl).toBe('http://zm.example.com:8080');
+    expect(result.backend).toBe('zmapi-v3');
+  });
+});

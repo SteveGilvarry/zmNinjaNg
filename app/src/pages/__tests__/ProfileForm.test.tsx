@@ -170,5 +170,34 @@ describe('ProfileForm add-server', () => {
     });
     expect(useAuthStore.getState().slices[profile.id]?.accessToken ?? null).toBeNull();
   });
+
+  it('adds a zm-api server from its address and saves it as a logged-in v3 profile', async () => {
+    // zm-api answers none of the CakePHP paths, only its own. Before discovery
+    // knew about it, the only way in was typing the address into both manual
+    // URL fields.
+    const v3 = Object.assign(
+      fakeApiClient({
+        '/api/v3/server/health_check': {},
+        '/api/v3/auth/login': {
+          token_type: 'Bearer', access_token: 'v3-tok', refresh_token: 'v3-ref', expire_in: 3600,
+        },
+      }),
+      { backend: 'zmapi-v3' },
+    );
+    installDefaultApiClient(v3);
+    const user = userEvent.setup();
+    render(<ProfileForm />);
+
+    await user.clear(screen.getByTestId('setup-portal-url'));
+    await user.type(screen.getByTestId('setup-portal-url'), 'http://zm.example.com:8080');
+    await user.type(screen.getByTestId('setup-username'), 'admin');
+    await user.type(screen.getByTestId('setup-password'), 'pw');
+    await user.click(screen.getByTestId('connect-button'));
+
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/monitors'));
+    const profile = useProfileStore.getState().profiles[0];
+    expect(profile).toMatchObject({ backend: 'zmapi-v3', apiUrl: 'http://zm.example.com:8080' });
+    expect(useAuthStore.getState().slices[profile.id]?.accessToken).toBe('v3-tok');
+  });
 });
 
