@@ -57,10 +57,19 @@ describe('probeBackendKind', () => {
     await expect(probeBackendKind('https://api.example')).resolves.toBe('legacy');
   });
 
-  it('reports legacy rather than throwing when the server is unreachable', async () => {
+  it('reports no answer, not legacy, when the server is unreachable', async () => {
+    // Saved on the profile, a wrong "legacy" sends CakePHP paths to zm-api and
+    // every request 404s until the profile is re-added.
     get.mockRejectedValue(new Error('ECONNREFUSED'));
 
-    await expect(probeBackendKind('https://api.example')).resolves.toBe('legacy');
+    await expect(probeBackendKind('https://api.example')).resolves.toBeUndefined();
+  });
+
+  it.each([500, 502, 503, 408, 429])('reports no answer when the server replies %i', async (status) => {
+    // A busy or restarting zm-api is still zm-api.
+    get.mockRejectedValue({ status });
+
+    await expect(probeBackendKind('https://api.example')).resolves.toBeUndefined();
   });
 
   it('sends the probe unauthenticated, since health_check runs before any login', async () => {
@@ -156,6 +165,29 @@ describe('session backend detection', () => {
     expect(profiles.get(id)?.backend).toBe('zmapi-v3');
     expect(hasSession(id)).toBe(true);
     expect(getSession(id)).toBe(session);
+  });
+
+  it('saves nothing and keeps the session when the probe gets no answer', async () => {
+    get.mockRejectedValue(new Error('timeout of 10000ms exceeded'));
+
+    const session = getSession(id);
+    await flush();
+
+    expect(profiles.get(id)?.backend).toBeUndefined();
+    expect(getSession(id)).toBe(session);
+  });
+
+  it('probes again on the next session build after a probe got no answer', async () => {
+    get.mockRejectedValueOnce(new Error('ECONNREFUSED')).mockResolvedValue({ data: {} });
+    getSession(id);
+    await flush();
+
+    dropSession(id);
+    getSession(id);
+    await flush();
+
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(profiles.get(id)?.backend).toBe('zmapi-v3');
   });
 
   it('probes once when the session is rebuilt while a probe is still in flight', async () => {

@@ -99,7 +99,8 @@ function bootstrapServerMapFor(session: ServerSession): void {
  * with v3 auth and routing. Requests issued in that window went out as legacy;
  * against a v3 server they 404 and the caller's normal retry lands on the
  * rebuilt session. Probing once per server and caching on the profile keeps
- * that window to the first connect only.
+ * that window to the first connect only. A probe with no answer saves nothing,
+ * so the next session build asks again.
  */
 function bootstrapBackendKindFor(session: ServerSession): void {
   const { profileId } = session;
@@ -108,6 +109,8 @@ function bootstrapBackendKindFor(session: ServerSession): void {
   backendProbesInFlight.add(profileId);
   probeBackendKind(profile.apiUrl)
     .then((backend) => {
+      // No answer: keep the default session and probe again on the next build.
+      if (backend === undefined) return;
       gate.setProfileBackend(profileId, backend);
       if (backend !== session.backend) {
         log.profileService('Backend probe changed session backend; rebuilding', LogLevel.INFO, {
