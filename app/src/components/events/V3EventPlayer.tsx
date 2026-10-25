@@ -9,6 +9,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
+import { prefersNativeHls } from '../../lib/v3-hls';
 import { useTranslation } from 'react-i18next';
 import { v3EventPlaylistUrl, v3EventThumbnailUrl } from '../../lib/v3-url-builder';
 import { useAuthStore } from '../../stores/auth';
@@ -50,8 +51,9 @@ export function V3EventPlayer({ profileId, eventId, baseUrl, className = '', aut
       setPoster(v3EventThumbnailUrl(baseUrl, eventId, token));
       const manifest = v3EventPlaylistUrl(baseUrl, eventId, token);
 
-      // Safari/iOS native HLS (token in the query string).
-      if (video.canPlayType('application/vnd.apple.mpegurl') && !Hls.isSupported()) {
+      // The built-in player on iOS, where hls.js is CORS-blocked (lib/v3-hls).
+      // The token rides in the playlist's query string.
+      if (prefersNativeHls(video)) {
         video.src = manifest;
         if (autoplay) video.play().catch(() => { /* ignore */ });
         return;
