@@ -14,7 +14,7 @@ import { Label } from '../components/ui/label';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/ui/card';
 import { useProfileStore } from '../stores/profile';
 import type { ApiClient } from '../api/client';
-import type { LoginResponse } from '../api/types';
+import type { BackendKind, LoginResponse } from '../api/types';
 import { createStoreApiClient } from '../api/store-gates';
 import { asProfileId } from '../api/types';
 import { discoverUrls, DiscoveryError } from '../services/discovery';
@@ -178,6 +178,7 @@ export default function ProfileForm() {
       // Discovery logs in to read ZM_PATH_ZMS; reuse that instead of paying
       // ZoneMinder's ~0.6s password hash a second time.
       let discoveredLogin: LoginResponse | undefined;
+      let discoveredBackend: BackendKind | undefined;
 
       if (showManualUrls) {
         // Manual URL entry mode
@@ -232,6 +233,7 @@ export default function ProfileForm() {
         apiUrl = discovered.apiUrl;
         cgiUrl = discovered.cgiUrl;
         discoveredLogin = discovered.loginResponse;
+        discoveredBackend = discovered.backend;
         log.profileForm('URLs discovered', LogLevel.INFO, { portalUrl: confirmedPortalUrl, apiUrl, cgiUrl });
       }
 
@@ -316,6 +318,8 @@ export default function ProfileForm() {
         password: password || undefined,
         isDefault: isFirstProfile,
         go2rtcUrl: go2rtcPath || undefined,
+        // Known only when discovery found zm-api; otherwise the session probe decides.
+        ...(discoveredBackend ? { backend: discoveredBackend } : {}),
       }, profileId);
       log.profileForm('Profile created', LogLevel.INFO, { profileName: finalProfileName, profileId });
 

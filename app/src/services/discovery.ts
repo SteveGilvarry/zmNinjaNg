@@ -1,11 +1,12 @@
 
 import type { ApiClient } from '../api/client';
 import { createStoreApiClient } from '../api/store-gates';
-import { LoginResponseSchema, PROBE_PROFILE_ID, type LoginResponse, type ProfileId } from '../api/types';
+import { LoginResponseSchema, PROBE_PROFILE_ID, type BackendKind, type LoginResponse, type ProfileId } from '../api/types';
 import type { HttpError } from '../lib/http';
 import { log, LogLevel } from '../lib/logger';
 import { isAbortError } from '../lib/is-abort-error';
 import { DISCOVERY_TIMEOUTS } from '../lib/zmninja-ng-constants';
+import { V3_HEALTH_CHECK_PATH } from '../lib/zm/zm-constants';
 
 /**
  * Options for the discoverUrls helper used by UI pages.
@@ -42,6 +43,12 @@ export interface DiscoveryResult {
      * a caller that holds this can install it instead of logging in again.
      */
     loginResponse?: LoginResponse;
+    /**
+     * Set to 'zmapi-v3' when discovery found zm-api rather than the CakePHP
+     * API. Absent for a CakePHP find, which leaves the backend to the probe
+     * the session registry runs, as before.
+     */
+    backend?: BackendKind;
 }
 
 /**
@@ -181,6 +188,30 @@ async function probeApi(apiUrl: string, profileId: ProfileId, signal?: AbortSign
     }
 
     return false;
+}
+
+/**
+ * Ask a base URL whether zm-api is there, by its unauthenticated health check.
+ * Throws only on cancel; any other failure means "not zm-api".
+ */
+async function probeZmApi(baseUrl: string, profileId: ProfileId, signal?: AbortSignal): Promise<boolean> {
+    const client = createStoreApiClient(baseUrl, undefined, profileId, 'zmapi-v3');
+    try {
+        await client.get(V3_HEALTH_CHECK_PATH, {
+            timeout: 5000,
+            headers: { 'Skip-Auth': 'true' },
+            signal,
+        });
+        return true;
+    } catch (error: unknown) {
+        if (isAbortError(error)) {
+            throw new DiscoveryError('Discovery cancelled', 'CANCELLED');
+        }
+        log.discovery(`zm-api health check failed for ${baseUrl}`, LogLevel.DEBUG, {
+            error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+    }
 }
 
 /**
@@ -344,9 +375,22 @@ export async function discoverZoneminder(inputUrl: string, options: DiscoveryOpt
         }
     }
 
+    // No CakePHP API anywhere: try zm-api, which serves the whole API from the
+    // base URL. It runs second so a CakePHP server is found exactly as before.
+    // zm-api has no ZMS, so every URL is the base.
+    for (const baseUrl of baseCandidates) {
+        if (signal?.aborted) {
+            throw new DiscoveryError('Discovery cancelled', 'CANCELLED');
+        }
+        if (await probeZmApi(baseUrl, profileId, signal)) {
+            log.discovery(`zm-api confirmed: ${baseUrl}`, LogLevel.INFO);
+            return { portalUrl: baseUrl, apiUrl: baseUrl, cgiUrl: baseUrl, backend: 'zmapi-v3' };
+        }
+    }
+
     // No API found at any candidate
     throw new DiscoveryError(
-        `Could not find ZoneMinder API. Tried /zm/api and /api at ${baseCandidates.join(', ')}`,
+        `Could not find ZoneMinder API. Tried /zm/api, /api and zm-api at ${baseCandidates.join(', ')}`,
         'API_NOT_FOUND'
     );
 }
@@ -367,7 +411,7 @@ export async function discoverUrls(
     const resolvedProfileId = profileId ?? PROBE_PROFILE_ID;
     const attempt = async () => {
         const result = await discoverZoneminder(portal, { ...credentials, signal, profileId: resolvedProfileId });
-        const client = createStoreApiClient(result.apiUrl, undefined, resolvedProfileId);
+        const client = createStoreApiClient(result.apiUrl, undefined, resolvedProfileId, result.backend);
         onClientCreated?.(client);
         return result;
     };

@@ -26,7 +26,7 @@ The Add New Profile form
 4. Tap **Add**. The app verifies the credentials and API access before saving the profile
 
 :::{tip}
-The Server URL should point to the base ZoneMinder web path, typically ending in `/zm`. zmNinjaNg will auto-discover the API endpoint from there.
+The Server URL should point to the base ZoneMinder web path, typically ending in `/zm`. zmNinjaNg will auto-discover the API endpoint from there. For a zm-api (API v3) server, enter its address and port instead, for example `http://192.168.1.10:8080`.
 :::
 
 ## QR Code Import
