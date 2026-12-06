@@ -66,7 +66,14 @@ export const MonitorResponseSchema = z
     capturing: z.string().optional(),
     analysing: z.string().optional(),
     recording: z.string().optional(),
-    // v3 has no single Enabled column; derive from capturing != 'None'.
+    // `enabled` is in the response but vestigial on ZoneMinder 1.38 (0 on a
+    // capturing monitor), so the app derives Enabled from capturing != 'None'.
+    method: z.string().nullable().optional(),
+    user: z.string().nullable().optional(),
+    save_jpe_gs: z.coerce.number().nullable().optional(),
+    video_writer: z.coerce.number().nullable().optional(),
+    event_start_command: z.string().nullable().optional(),
+    event_end_command: z.string().nullable().optional(),
     width: z.coerce.number(),
     height: z.coerce.number(),
     colours: z.coerce.number().optional(),

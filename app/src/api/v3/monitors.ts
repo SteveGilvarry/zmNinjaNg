@@ -96,10 +96,42 @@ export async function getMonitor(client: ApiClient, monitorId: string): Promise<
   return mapMonitorData(monitor, status);
 }
 
+const asInt = (value: unknown) => Number.parseInt(String(value), 10);
+/** An emptied FPS box means "no limit", which ZoneMinder stores as 0. */
+const asFps = (value: unknown) => (String(value).trim() === '' ? 0 : Number(value));
+const asIs = (value: unknown) => value;
+
 /**
- * Generic monitor update. Accepts snake_case v3 fields directly; also tolerates
- * the legacy `Monitor[Field]` bracket keys used by some callers by translating
- * the common ones.
+ * ZoneMinder's `Monitor[Field]` form keys, which the settings dialog saves,
+ * as zm-api's UpdateMonitorRequest fields and types.
+ */
+const LEGACY_FIELDS: Record<string, { field: string; convert: (value: unknown) => unknown }> = {
+  Function: { field: 'function', convert: asIs },
+  Capturing: { field: 'capturing', convert: asIs },
+  Analysing: { field: 'analysing', convert: asIs },
+  Recording: { field: 'recording', convert: asIs },
+  // Enabled is vestigial on 1.38 (0 on a capturing monitor); see setMonitorEnabled.
+  Enabled: { field: 'capturing', convert: (value) => (value === '1' || value === 1 ? 'Always' : 'None') },
+  Name: { field: 'name', convert: asIs },
+  // A two-bit mask: bit 0 saves captured frames, bit 1 analysis images.
+  SaveJPEGs: { field: 'save_jpe_gs', convert: asInt },
+  VideoWriter: { field: 'video_writer', convert: asInt },
+  Path: { field: 'path', convert: asIs },
+  User: { field: 'user', convert: asIs },
+  Pass: { field: 'pass', convert: asIs },
+  Method: { field: 'method', convert: asIs },
+  MaxFPS: { field: 'max_fps', convert: asFps },
+  AlarmMaxFPS: { field: 'alarm_max_fps', convert: asFps },
+  Orientation: { field: 'orientation', convert: asIs },
+  EventStartCommand: { field: 'event_start_command', convert: asIs },
+  EventEndCommand: { field: 'event_end_command', convert: asIs },
+};
+
+/**
+ * Generic monitor update. Accepts snake_case v3 fields directly, and
+ * translates the legacy `Monitor[Field]` bracket keys the settings dialog
+ * emits. A bracket key with no translation is refused: dropping it would
+ * report a save that never reached the server.
  */
 export async function updateMonitor(
   client: ApiClient,
@@ -111,26 +143,13 @@ export async function updateMonitor(
   for (const [key, value] of Object.entries(updates)) {
     if (value === undefined || value === null) continue;
     const m = key.match(legacyKey);
-    if (m) {
-      // Translate the handful of legacy bracket keys we emit elsewhere.
-      const field = m[1];
-      const map: Record<string, string> = {
-        Function: 'function',
-        Capturing: 'capturing',
-        Analysing: 'analysing',
-        Recording: 'recording',
-        Enabled: 'capturing', // see setMonitorEnabled
-        Name: 'name',
-      };
-      const target = map[field];
-      if (target === 'capturing' && field === 'Enabled') {
-        body.capturing = value === '1' || value === 1 ? 'Always' : 'None';
-      } else if (target) {
-        body[target] = value;
-      }
-    } else {
+    if (!m) {
       body[key] = value;
+      continue;
     }
+    const target = LEGACY_FIELDS[m[1]];
+    if (!target) throw new Error(`zm-api has no monitor field for ${m[1]}`);
+    body[target.field] = target.convert(value);
   }
 
   log.api('Updating monitor (v3)', LogLevel.INFO, { monitorId, body });
@@ -162,7 +181,7 @@ export async function updateMonitorCapture(
 }
 
 export async function setMonitorEnabled(client: ApiClient, monitorId: string, enabled: boolean): Promise<void> {
-  // v3 has no single Enabled column; toggle capturing as the closest analog.
+  // zm-api's `enabled` is vestigial on 1.38 (0 on a capturing monitor), so toggle capturing.
   await patchMonitor(client, monitorId, { capturing: enabled ? 'Always' : 'None' });
 }
 

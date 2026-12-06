@@ -54,8 +54,9 @@ function pick<T extends string>(allowed: readonly T[], value: unknown): T | unde
 }
 
 /**
- * Map a v3 MonitorResponse onto the legacy Monitor shape. v3 has no single
- * Enabled column, so it is derived from capturing (None => disabled). Fields the
+ * Map a v3 MonitorResponse onto the legacy Monitor shape. zm-api's `enabled`
+ * is vestigial on ZoneMinder 1.38 (0 on a capturing monitor), so Enabled is
+ * derived from capturing (None => disabled). Fields the
  * v3 payload doesn't carry are defaulted to null/0, matching how the legacy API
  * returns optional columns.
  */
@@ -112,13 +113,13 @@ export function mapMonitor(m: MonitorResponse): Monitor {
     V4LMultiBuffer: null,
     V4LCapturesPerFrame: null,
     Protocol: m.protocol ?? null,
-    Method: null,
+    Method: m.method ?? null,
     Host: m.host ?? null,
     Port: m.port ?? null,
     SubPath: null,
     Path: m.path ?? null,
     Options: null,
-    User: null,
+    User: m.user ?? null,
     Pass: null,
     Width: m.width,
     Height: m.height,
@@ -128,8 +129,8 @@ export function mapMonitor(m: MonitorResponse): Monitor {
     Deinterlacing: null,
     DecoderHWAccelName: null,
     DecoderHWAccelDevice: null,
-    SaveJPEGs: null,
-    VideoWriter: null,
+    SaveJPEGs: m.save_jpe_gs != null ? String(m.save_jpe_gs) : null,
+    VideoWriter: m.video_writer != null ? String(m.video_writer) : null,
     EncoderParameters: null,
     RecordAudio: null,
     RTSPDescribe: null,
@@ -184,6 +185,8 @@ export function mapMonitor(m: MonitorResponse): Monitor {
     RTSPServer: null,
     RTSPStreamName: m.rtsp_stream_name ?? null,
     Importance: null,
+    EventStartCommand: m.event_start_command ?? null,
+    EventEndCommand: m.event_end_command ?? null,
   };
 
   return MonitorSchema.parse(raw);

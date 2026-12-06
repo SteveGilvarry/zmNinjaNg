@@ -52,6 +52,21 @@ const v3Monitor = {
   rtsp_stream_name: 'cam7',
 };
 
+describe('mapMonitor fields the settings dialog shows', () => {
+  it('carries the source, storage and command fields zm-api returns', () => {
+    const m = mapMonitor(MonitorResponseSchema.parse({
+      id: 1, name: 'Door', type: 'Ffmpeg', function: 'Monitor', width: 1920, height: 1080,
+      method: 'rtpRtsp', user: 'viewer', save_jpe_gs: 3, video_writer: 2,
+      event_start_command: '/usr/bin/start', event_end_command: '',
+    }));
+
+    expect(m).toMatchObject({
+      Method: 'rtpRtsp', User: 'viewer', SaveJPEGs: '3', VideoWriter: '2',
+      EventStartCommand: '/usr/bin/start', EventEndCommand: '',
+    });
+  });
+});
+
 describe('mapMonitor (v3 -> app)', () => {
   it('maps core identity and dimensions', () => {
     const m = mapMonitor(MonitorResponseSchema.parse(v3Monitor));

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ApiClient } from '../../client';
 import { asProfileId } from '../../types';
-import { getMonitors, getAlarmStatus } from '../monitors';
+import { getMonitors, getAlarmStatus, updateMonitor } from '../monitors';
 import { parseAlarmState } from '../../../lib/monitor/alarm-state';
 
 describe('getMonitors', () => {
@@ -51,5 +51,58 @@ describe('getAlarmStatus', () => {
     const { client } = clientWith({ alarm_state: null });
 
     expect(parseAlarmState(await getAlarmStatus(client, '1'))).toBe('unknown');
+  });
+});
+
+describe('updateMonitor', () => {
+  // The monitor settings dialog saves ZoneMinder's Monitor[Field] form keys.
+  // Only six were translated; the rest were dropped, the PATCH went out
+  // without them, and the dialog reported the save as done.
+  function patching() {
+    const patch = vi.fn().mockResolvedValue({ data: {} });
+    return { client: { backend: 'zmapi-v3', patch } as unknown as ApiClient, patch };
+  }
+
+  it("sends every field the settings dialog edits, in zm-api's names and types", async () => {
+    const { client, patch } = patching();
+
+    await updateMonitor(client, '3', {
+      'Monitor[SaveJPEGs]': '3',
+      'Monitor[VideoWriter]': '2',
+      'Monitor[Path]': 'rtsp://cam.test/stream',
+      'Monitor[User]': 'viewer',
+      'Monitor[Pass]': 'secret',
+      'Monitor[Method]': 'rtpRtsp',
+      'Monitor[MaxFPS]': '12.5',
+      'Monitor[AlarmMaxFPS]': '',
+      'Monitor[Orientation]': 'ROTATE_90',
+      'Monitor[EventStartCommand]': '/usr/bin/start',
+      'Monitor[EventEndCommand]': '',
+      'Monitor[Capturing]': 'Always',
+    });
+
+    expect(patch.mock.calls[0][0]).toBe('/api/v3/monitors/3');
+    expect(patch.mock.calls[0][1]).toEqual({
+      save_jpe_gs: 3,
+      video_writer: 2,
+      path: 'rtsp://cam.test/stream',
+      user: 'viewer',
+      pass: 'secret',
+      method: 'rtpRtsp',
+      max_fps: 12.5,
+      // An emptied FPS box means "no limit", which ZoneMinder stores as 0.
+      alarm_max_fps: 0,
+      orientation: 'ROTATE_90',
+      event_start_command: '/usr/bin/start',
+      event_end_command: '',
+      capturing: 'Always',
+    });
+  });
+
+  it('refuses a field it cannot translate instead of reporting a save that dropped it', async () => {
+    const { client, patch } = patching();
+
+    await expect(updateMonitor(client, '3', { 'Monitor[Palette]': '1' })).rejects.toThrow(/Palette/);
+    expect(patch.mock.calls).toEqual([]);
   });
 });
