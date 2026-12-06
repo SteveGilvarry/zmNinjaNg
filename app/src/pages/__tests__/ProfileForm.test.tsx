@@ -31,7 +31,7 @@ vi.mock('../../lib/http', async (orig) => ({
 import { toast } from 'sonner';
 import ProfileForm from '../ProfileForm';
 import { seedProfiles, resetProfileFixture, fakeApiClient } from '../../tests/profile-fixture';
-import { installDefaultApiClient, resetFakeStoreGates } from '../../tests/fake-store-gates';
+import { installDefaultApiClient, resetFakeStoreGates, createStoreApiClient } from '../../tests/fake-store-gates';
 import { useProfileStore } from '../../stores/profile';
 import { useAuthStore } from '../../stores/auth';
 
@@ -199,5 +199,27 @@ describe('ProfileForm add-server', () => {
     expect(profile).toMatchObject({ backend: 'zmapi-v3', apiUrl: 'http://zm.example.com:8080' });
     expect(useAuthStore.getState().slices[profile.id]?.accessToken).toBe('v3-tok');
   });
-});
 
+  // The manual branch built its client on the default backend, zm-api, so a
+  // CakePHP server typed in by hand was logged into with zm-api's login.
+  it('asks a hand-typed API address which backend it is before logging in', async () => {
+    const user = userEvent.setup();
+    render(<ProfileForm />);
+
+    await user.clear(screen.getByTestId('setup-portal-url'));
+    await user.type(screen.getByTestId('setup-portal-url'), 'http://zm.example.com/zm');
+    await user.type(screen.getByTestId('setup-username'), 'admin');
+    await user.type(screen.getByTestId('setup-password'), 'pw');
+    await user.click(screen.getByTestId('setup-manual-urls-toggle'));
+    await user.type(screen.getByTestId('setup-api-url'), 'http://zm.example.com/zm/api');
+    await user.type(screen.getByTestId('setup-cgi-url'), 'http://zm.example.com/zm/cgi-bin/nph-zms');
+    await user.click(screen.getByTestId('connect-button'));
+
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/monitors'));
+    // The scripted server has no zm-api health check, which is CakePHP's answer.
+    const profile = useProfileStore.getState().profiles[0];
+    expect(profile.backend).toBe('legacy');
+    const built = vi.mocked(createStoreApiClient).mock.calls.filter(([, , id]) => id === profile.id);
+    expect([...new Set(built.map(([, , , backend]) => backend))]).toEqual(['legacy']);
+  });
+});

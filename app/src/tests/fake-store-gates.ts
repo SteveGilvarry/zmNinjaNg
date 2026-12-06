@@ -14,7 +14,7 @@
  */
 import { vi } from 'vitest';
 import type { ApiClient } from '../api/client';
-import type { ProfileId } from '../api/types';
+import type { BackendKind, ProfileId } from '../api/types';
 import { fakeApiClient } from './fake-api-client';
 
 const clients = new Map<ProfileId, ApiClient>();
@@ -36,7 +36,7 @@ export function resetFakeStoreGates(): void {
 }
 
 export const createStoreApiClient = vi.fn(
-  (_baseURL: string, _reLogin: unknown, profileId: ProfileId): ApiClient =>
+  (_baseURL: string, _reLogin: unknown, profileId: ProfileId, _backend?: BackendKind): ApiClient =>
     clients.get(profileId) ?? fallback,
 );
 export const resetAuthGates = vi.fn();

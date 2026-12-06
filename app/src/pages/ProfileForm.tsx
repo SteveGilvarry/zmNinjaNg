@@ -19,6 +19,7 @@ import type { BackendKind, LoginResponse } from '../api/types';
 import { createStoreApiClient } from '../api/store-gates';
 import { asProfileId } from '../api/types';
 import { streamUrlUnconfirmed, discoverUrls, DiscoveryError } from '../services/discovery';
+import { probeBackendKind } from '../services/backend-probe';
 import { Switch } from '../components/ui/switch';
 import { Video, Server, ShieldCheck, ArrowRight, Loader2, Eye, EyeOff, ArrowLeft, QrCode, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -251,8 +252,10 @@ export default function ProfileForm() {
         cgiUrl = manualCgiUrl;
         log.profileForm('Manual URLs set', LogLevel.INFO, { portalUrl: confirmedPortalUrl, apiUrl, cgiUrl });
 
-        // Build the API client for the manual URL
-        const client = createStoreApiClient(apiUrl, undefined, profileId);
+        // Discovery is skipped here, so ask the address itself which backend
+        // it is. No answer leaves the default and the session probe to decide.
+        discoveredBackend = await probeBackendKind(apiUrl);
+        const client = createStoreApiClient(apiUrl, undefined, profileId, discoveredBackend);
         profileClient = client;
       } else {
         // Discover URLs from portal URL
@@ -360,7 +363,7 @@ export default function ProfileForm() {
         isDefault: isFirstProfile,
         go2rtcUrl: go2rtcPath || undefined,
         ...(cgiUrlGuessed ? { cgiUrlGuessed: true } : {}),
-        // Known only when discovery found zm-api; otherwise the session probe decides.
+        // Unknown after a CakePHP discovery or an unanswered probe; the session probe decides then.
         ...(discoveredBackend ? { backend: discoveredBackend } : {}),
       }, profileId);
       log.profileForm('Profile created', LogLevel.INFO, { profileName: finalProfileName, profileId });
