@@ -10,6 +10,11 @@
  * The filter anchors on EventId because Frames is keyed (EventId, FrameId)
  * with no TimeStamp index: a TimeStamp window scans the whole table, which
  * ran past the 15 s request timeout on a server with months of frames.
+ *
+ * zm-api has no equivalent yet: GET /api/v3/frames filters by one event id,
+ * with no id range and no score filter, so the same markers would cost every
+ * frame of every alarmed event in view. A v3 client gets no markers until
+ * the server can answer the range in one request.
  */
 
 import { z } from 'zod';
@@ -46,6 +51,7 @@ export async function getAlarmFrames(
   minEventId: string,
   maxEventId: string
 ): Promise<AlarmFrame[]> {
+  if (client.backend === 'zmapi-v3') return [];
   const segments = [`EventId >=:${minEventId}`, `EventId <=:${maxEventId}`, 'Score >:0'];
   const url = `/frames/index${segments.map((s) => `/${encodeURIComponent(s)}`).join('')}.json`;
   const response = await client.get(url, { intent: 'Load alarm frames for the timeline' });
