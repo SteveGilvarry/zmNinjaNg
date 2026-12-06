@@ -59,4 +59,16 @@ describe('isPermissionDenied', () => {
     const body = { success: false, data: { exception: { message: 'Insufficient privileges' } } };
     expect(isPermissionDenied(createHttpError(401, 'Unauthorized', body, {}))).toBe(true);
   });
+
+  // zm-api answers a refusal with its own status and body (src/error/mod.rs).
+  it('recognizes a zm-api permission refusal', () => {
+    const body = { kind: 'PERMISSION_DENIED_ERROR', error_message: 'monitor edit permission required', code: null, details: [] };
+    expect(isPermissionDenied(createHttpError(403, 'Forbidden', body, {}))).toBe(true);
+  });
+
+  it('does not read a 403 from anything else as a permission refusal', () => {
+    // A proxy or firewall in front of the server also answers 403.
+    expect(isPermissionDenied(createHttpError(403, 'Forbidden', '<html>Forbidden</html>', {}))).toBe(false);
+    expect(isPermissionDenied(createHttpError(403, 'Forbidden', { kind: 'USER_NOT_ACTIVE_ERROR' }, {}))).toBe(false);
+  });
 });
