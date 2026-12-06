@@ -7,6 +7,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 const baseProps = {
+  backend: 'legacy' as const,
   portalUrl: 'https://zm.example.com',
   eventId: '4242',
   token: 'tok',
@@ -35,6 +36,13 @@ describe('EventFrameCarousel', () => {
     );
     expect(objdetect).toContain('fid=objdetect');
     expect(objdetect).toContain('eid=4242');
+  });
+
+  it('asks zm-api for its own frame images on a v3 profile, never index.php', () => {
+    renderCarousel({ backend: 'zmapi-v3', portalUrl: 'http://zm.example:8080' });
+
+    const src = screen.getByTestId('event-frame-thumb-objdetect').querySelector('img')!.getAttribute('src')!;
+    expect(src).toBe('http://zm.example:8080/api/v3/events/4242/frames/objdetect/image?token=tok');
   });
 
   it('orders the thumbnails objdetect, alarm, snapshot', () => {

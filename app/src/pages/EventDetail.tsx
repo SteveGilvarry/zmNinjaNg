@@ -26,7 +26,7 @@ import { useCurrentProfile, useProfileById } from '../hooks/useCurrentProfile';
 import { useAutoFullscreen } from '../hooks/useAutoFullscreen';
 import { FullscreenExitButton } from '../components/ui/fullscreen-exit-button';
 import { useFreshAccessToken } from '../hooks/useFreshAccessToken';
-import type { ProfileId } from '../api/types';
+import { DEFAULT_BACKEND, type ProfileId } from '../api/types';
 import { useEventTagMapping } from '../hooks/useEventTags';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -695,6 +695,7 @@ export default function EventDetail() {
                     accessToken || undefined,
                     effectiveMinStreamingPort,
                     event.Event.MonitorId,
+                    ownerProfile.backend ?? DEFAULT_BACKEND,
                   );
                   // Background task drawer will show download progress
                 }
@@ -868,6 +869,7 @@ export default function EventDetail() {
               dropped as failures during a refresh. */}
           {ownerProfile && isAccessTokenFresh && (
             <EventFrameCarousel
+              backend={ownerProfile.backend ?? DEFAULT_BACKEND}
               portalUrl={resolvedPortalUrl}
               eventId={event.Event.Id}
               token={accessToken || undefined}

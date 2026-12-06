@@ -13,7 +13,8 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Images } from 'lucide-react';
-import { getEventImageUrl } from '../../api/events';
+import { buildEventFrameUrl } from '../../lib/event/thumbnail-chain';
+import type { BackendKind } from '../../api/types';
 import { CollapsibleCard } from '../ui/collapsible-card';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
 import { ZoomControls } from '../ui/zoom-controls';
@@ -27,6 +28,8 @@ import {
 type EventFrameType = (typeof EVENT_FRAME_TYPES)[number];
 
 interface EventFrameCarouselProps {
+  /** The owning profile's backend: zm-api serves frames from its own route. */
+  backend: BackendKind;
   portalUrl: string;
   eventId: string;
   token?: string;
@@ -43,6 +46,7 @@ interface EventFrameCarouselProps {
 }
 
 export function EventFrameCarousel({
+  backend,
   portalUrl,
   eventId,
   token,
@@ -66,14 +70,14 @@ export function EventFrameCarousel({
 
   const imageUrl = useCallback(
     (type: EventFrameType, width?: number) =>
-      getEventImageUrl(portalUrl, eventId, type, {
+      buildEventFrameUrl(backend, portalUrl, eventId, type, {
         token,
         width,
         apiUrl,
         minStreamingPort,
         monitorId,
       }),
-    [portalUrl, eventId, token, apiUrl, minStreamingPort, monitorId]
+    [backend, portalUrl, eventId, token, apiUrl, minStreamingPort, monitorId]
   );
 
   const handleViewerOpenChange = useCallback(

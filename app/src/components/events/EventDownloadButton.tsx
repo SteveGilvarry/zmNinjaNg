@@ -16,7 +16,7 @@ import { useProfileById } from '../../hooks/useCurrentProfile';
 import { useFreshAccessToken } from '../../hooks/useFreshAccessToken';
 import { resolveMinStreamingPort } from '../../lib/monitor/multiport';
 import { Platform } from '../../lib/platform';
-import type { Event, ProfileId } from '../../api/types';
+import { DEFAULT_BACKEND, type Event, type ProfileId } from '../../api/types';
 
 async function triggerHaptic(): Promise<void> {
   if (Platform.isNative) {
@@ -53,7 +53,10 @@ export function EventDownloadButton({ event, profileId, monitorServerId, classNa
     e.stopPropagation();
     await triggerHaptic();
     const portalUrl = getPortalUrlForMonitor(monitorServerId, profile?.portalUrl || '', profileId);
-    downloadEventVideo(portalUrl, event.Id, event.Name, isFresh ? token ?? undefined : undefined, minStreamingPort, event.MonitorId);
+    downloadEventVideo(
+      portalUrl, event.Id, event.Name, isFresh ? token ?? undefined : undefined, minStreamingPort, event.MonitorId,
+      profile?.backend ?? DEFAULT_BACKEND,
+    );
     // Background task drawer will show download progress
   };
 

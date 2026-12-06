@@ -1,5 +1,5 @@
 import { getEventImageUrl } from '../../api/events';
-import { v3EventThumbnailUrl } from '../v3-url-builder';
+import { v3EventFrameImageUrl, v3EventThumbnailUrl } from '../v3-url-builder';
 import { getPortalUrlForEvent } from '../zm/server-resolver';
 import type { BackendKind, ProfileId } from '../../api/types';
 
@@ -76,6 +76,23 @@ export function resolveFallbackFids(
     fids.push(entry.type);
   }
   return fids;
+}
+
+/**
+ * URL of one named or numbered frame of an event, for whichever backend the
+ * owning profile speaks. Legacy sizes the image server-side; zm-api serves
+ * the frame at its recorded size and takes no width or multi-port options.
+ */
+export function buildEventFrameUrl(
+  backend: BackendKind,
+  portalUrl: string,
+  eventId: string,
+  fid: string | number,
+  options: Parameters<typeof getEventImageUrl>[3] = {},
+): string {
+  return backend === 'zmapi-v3'
+    ? v3EventFrameImageUrl(portalUrl, eventId, fid, options.token)
+    : getEventImageUrl(portalUrl, eventId, fid, options);
 }
 
 export function buildThumbnailChain(

@@ -7,6 +7,7 @@ import {
     downloadSnapshot,
     downloadSnapshotFromElement,
     downloadEventVideo,
+    getEventVideoDownloadUrl,
 } from '../download';
 import { Platform } from '../../lib/platform';
 import { useBackgroundTasks } from '../../stores/backgroundTasks';
@@ -579,5 +580,19 @@ describe('ZMS Snapshot URL normalization', () => {
         expect(targetParsed.searchParams.get('mode')).toBe('single');
         expect(targetParsed.searchParams.get('connkey')).toBeNull();
         expect(targetParsed.searchParams.get('monitor')).toBe('2');
+    });
+});
+
+describe('getEventVideoDownloadUrl', () => {
+    it("downloads a v3 event from zm-api's own video route, not index.php", () => {
+        expect(getEventVideoDownloadUrl('http://zm.example:8080', '42', 'tok', undefined, '3', 'zmapi-v3')).toBe(
+            'http://zm.example:8080/api/v3/events/42/video?token=tok',
+        );
+    });
+
+    it('keeps the ZoneMinder view_video URL for a legacy event', () => {
+        const url = decodeURIComponent(getEventVideoDownloadUrl('https://zm.example.com', '42', 'tok', undefined, '3', 'legacy'));
+        expect(url).toContain('view=view_video');
+        expect(url).toContain('eid=42');
     });
 });

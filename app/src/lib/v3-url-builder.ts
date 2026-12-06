@@ -79,6 +79,21 @@ export function v3EventThumbnailUrl(
   return withToken(url, token);
 }
 
+/**
+ * One frame of an event as a JPEG (token in query). `fid` is a frame number
+ * from 1, or `snapshot`, `alarm` or `objdetect`: the names ZoneMinder's own
+ * image view takes. A frame the event doesn't have answers 404.
+ */
+export function v3EventFrameImageUrl(
+  baseUrl: string,
+  eventId: string | number,
+  fid: string | number,
+  token?: string | null,
+): string {
+  const url = joinBase(baseUrl, `/api/v3/events/${eventId}/frames/${encodeURIComponent(String(fid))}/image`);
+  return withToken(url, token);
+}
+
 /** Event HLS playback playlist URL (token in query). */
 export function v3EventPlaylistUrl(
   baseUrl: string,

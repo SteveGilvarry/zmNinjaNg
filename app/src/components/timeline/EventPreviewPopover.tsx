@@ -13,16 +13,15 @@ import { parseISO } from 'date-fns';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
-import { getEventImageUrl } from '../../api/events';
 import { queryKeys } from '../../lib/query/query-keys';
 import { getPortalUrlForEvent } from '../../lib/zm/server-resolver';
-import { resolveFallbackFids } from '../../lib/event/thumbnail-chain';
+import { buildEventFrameUrl, resolveFallbackFids } from '../../lib/event/thumbnail-chain';
 import { resolveMinStreamingPort } from '../../lib/monitor/multiport';
 import { parseDetectedObjects } from '../../lib/event/event-detection';
 import { useCurrentProfile, useProfileById } from '../../hooks/useCurrentProfile';
 import { useDateTimeFormat } from '../../hooks/useDateTimeFormat';
 import { useFreshAccessToken } from '../../hooks/useFreshAccessToken';
-import { asProfileId, type MonitorsResponse } from '../../api/types';
+import { asProfileId, DEFAULT_BACKEND, type MonitorsResponse } from '../../api/types';
 import { HoverPreview } from '../ui/hover-preview';
 import { EventZmsHoverPlayer } from '../events/EventThumbnailHoverPreview';
 
@@ -87,7 +86,7 @@ export const EventPreviewPopover = memo(function EventPreviewPopover({
   const candidates = isAccessTokenFresh
     ? fids.map((fid) => ({
         fid,
-        url: getEventImageUrl(portalUrl, event.id, fid, tokenOpts),
+        url: buildEventFrameUrl(ownerProfile?.backend ?? DEFAULT_BACKEND, portalUrl, event.id, fid, tokenOpts),
       }))
     : [];
 

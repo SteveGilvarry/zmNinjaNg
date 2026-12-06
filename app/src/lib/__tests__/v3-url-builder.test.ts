@@ -7,6 +7,7 @@ import {
   v3HlsManifestUrl,
   v3EventPlaylistUrl,
   v3EventThumbnailUrl,
+  v3EventFrameImageUrl,
 } from '../v3-url-builder';
 
 const BASE = 'http://192.168.0.45:8080';
@@ -80,6 +81,14 @@ describe('withToken with no base URL', () => {
   it('leaves an absolute URL absolute', () => {
     expect(v3EventThumbnailUrl('http://zm.example:8080', 100, 'tok')).toMatch(
       /^http:\/\/zm\.example:8080\/api\/v3\//,
+    );
+  });
+});
+
+describe('v3EventFrameImageUrl', () => {
+  it.each(['snapshot', 'alarm', 'objdetect', '41'])('addresses frame %s of the event, token in the query', (fid) => {
+    expect(v3EventFrameImageUrl('http://zm.example:8080', '42', fid, 'tok')).toBe(
+      `http://zm.example:8080/api/v3/events/42/frames/${fid}/image?token=tok`,
     );
   });
 });

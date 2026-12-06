@@ -18,6 +18,8 @@ import { wrapWithImageProxyIfNeeded } from '../lib/zm/proxy-utils';
 import { httpRequest, type HttpProgress } from '../lib/http';
 
 import { getEventVideoUrl as buildEventVideoUrl } from '../lib/zm/url-builder';
+import { v3EventVideoUrl } from '../lib/v3-url-builder';
+import type { BackendKind } from '../api/types';
 import { DOWNLOAD } from '../lib/zmninja-ng-constants';
 import { isAbortError } from '../lib/is-abort-error';
 import type { BackgroundTasksState } from '../stores/backgroundTasks';
@@ -381,14 +383,17 @@ async function downloadFromDataUrlWeb(dataUrl: string, filename: string): Promis
 /**
  * Get event video download URL from ZoneMinder.
  * ZoneMinder provides videos in different formats based on event storage.
+ * zm-api serves the recorded MP4 from its own route, token in the query.
  */
 export function getEventVideoDownloadUrl(
   portalUrl: string,
   eventId: string,
-  token?: string,
-  minStreamingPort?: number,
-  monitorId?: string,
+  token: string | undefined,
+  minStreamingPort: number | undefined,
+  monitorId: string | undefined,
+  backend: BackendKind,
 ): string {
+  if (backend === 'zmapi-v3') return v3EventVideoUrl(portalUrl, eventId, token);
   return buildEventVideoUrl(portalUrl, eventId, { token, minStreamingPort, monitorId });
 }
 
@@ -402,8 +407,9 @@ export function downloadEventVideo(
   token?: string,
   minStreamingPort?: number,
   monitorId?: string,
+  backend: BackendKind = 'legacy',
 ): string {
-  const videoUrl = getEventVideoDownloadUrl(portalUrl, eventId, token, minStreamingPort, monitorId);
+  const videoUrl = getEventVideoDownloadUrl(portalUrl, eventId, token, minStreamingPort, monitorId, backend);
 
   // Sanitize event name for filename
   const sanitizedName = sanitizeFilename(eventName);

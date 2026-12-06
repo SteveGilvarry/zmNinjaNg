@@ -100,4 +100,18 @@ describe('EventPreviewPopover owning-profile wiring (refs #337 Task 2)', () => {
     const img = container.querySelector('img') as HTMLImageElement;
     expect(decodeURIComponent(img.src)).toContain('https://current-profile.test');
   });
+
+  it("uses zm-api's frame image for an event on a v3 profile", async () => {
+    seedProfiles([makeProfile('v3', { backend: 'zmapi-v3', portalUrl: 'http://v3.test:8080', apiUrl: 'http://v3.test:8080' })], {
+      settings: { v3: { thumbnailFallbackChain: [{ type: 'snapshot', enabled: true }] as never, hoverPreview: { timeline: false } as never } },
+    });
+    const { container } = render(
+      <EventPreviewPopover event={{ ...baseEvent, id: '77' }} position={{ x: 0, y: 0 }} onOpenEvent={vi.fn()} onClose={vi.fn()} />
+    );
+
+    await waitFor(() => expect(container.querySelector('img')).toBeTruthy());
+    expect((container.querySelector('img') as HTMLImageElement).src).toBe(
+      'http://v3.test:8080/api/v3/events/77/frames/snapshot/image?token=access-v3',
+    );
+  });
 });
