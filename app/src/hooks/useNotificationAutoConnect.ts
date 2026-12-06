@@ -72,15 +72,6 @@ export function useNotificationAutoConnect({
     }
   }, [settings?.enabled]);
 
-  // zm-api ships no Event Server, so a v3 profile is always in direct mode.
-  // Push registration, the badge sync and the settings page read the stored
-  // mode, so correct it in the store instead of at each reader.
-  useEffect(() => {
-    if (!currentProfile?.id || currentProfile.backend !== 'zmapi-v3' || !settings) return;
-    if (settings.notificationMode === 'direct') return;
-    useNotificationStore.getState().updateProfileSettings(currentProfile.id, { notificationMode: 'direct' });
-  }, [currentProfile?.id, currentProfile?.backend, settings]);
-
   // Reset auto-connect flag when notification mode changes
   useEffect(() => {
     hasAttemptedAutoConnect.current = false;
@@ -119,10 +110,9 @@ export function useNotificationAutoConnect({
       return;
     }
 
-    // v3 (zm-api) ships no zmeventnotification ES server, so its only live
-    // path is the event poller ('direct'); honouring a stored 'es' setting
-    // would just retry a websocket nothing is listening on.
-    const mode = profile.backend === 'zmapi-v3' ? 'direct' : settings.notificationMode || 'es';
+    // A zm-api profile follows its stored mode too: zm-api ships no Event
+    // Server, but one can run beside it.
+    const mode = settings.notificationMode || 'es';
 
     if (mode === 'direct') {
       if (Platform.isDesktopOrWeb) {
@@ -241,12 +231,7 @@ export function useNotificationAutoConnect({
 
   // Gate for the ES-mode listeners below. Recomputed each render; the
   // listener hooks re-register only when the resulting boolean changes.
-  // v3 has no ES server (see the mode resolution above), so its ES listeners
-  // stay off regardless of the stored setting.
-  const esModeEnabled =
-    !!settings?.enabled &&
-    (settings?.notificationMode || 'es') === 'es' &&
-    currentProfile?.backend !== 'zmapi-v3';
+  const esModeEnabled = !!settings?.enabled && (settings?.notificationMode || 'es') === 'es';
 
   // Network change listener: reconnect when connectivity is restored
   useEffect(() => {
@@ -278,8 +263,7 @@ export function useNotificationAutoConnect({
 
   // Visibility change listener (desktop/web): check liveness when tab becomes visible
   useEffect(() => {
-    const mode =
-      currentProfile?.backend === 'zmapi-v3' ? 'direct' : settings?.notificationMode || 'es';
+    const mode = settings?.notificationMode || 'es';
     if (!settings?.enabled || mode !== 'es' || Platform.isNative) return;
 
     const handleVisibilityChange = async () => {

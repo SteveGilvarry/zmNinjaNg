@@ -17,8 +17,6 @@ import type { NotificationSettings } from '../../stores/notifications';
 export interface NotificationModeSectionProps {
   settings: NotificationSettings;
   directModeAvailable: boolean | null;
-  /** False on a zm-api profile, which has no Event Server to choose. */
-  eventServerAvailable: boolean;
   profileId: string;
   onModeChange: (mode: NotificationMode) => void;
   onUpdateSettings: (profileId: string, updates: Partial<NotificationSettings>) => void;
@@ -28,7 +26,6 @@ export interface NotificationModeSectionProps {
 export function NotificationModeSection({
   settings,
   directModeAvailable,
-  eventServerAvailable,
   profileId,
   onModeChange,
   onUpdateSettings,
@@ -49,7 +46,6 @@ export function NotificationModeSection({
         <CardContent className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* ES Mode */}
-            {eventServerAvailable && (
             <button
               type="button"
               onClick={() => onModeChange('es')}
@@ -65,7 +61,6 @@ export function NotificationModeSection({
                 {t('notification_settings.mode_es_desc')}
               </p>
             </button>
-            )}
 
             {/* Direct Mode */}
             <button

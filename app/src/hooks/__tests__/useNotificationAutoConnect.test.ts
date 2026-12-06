@@ -789,30 +789,44 @@ describe('useNotificationAutoConnect', () => {
     });
   });
 
-  // zm-api has no Event Server, so a v3 profile runs in direct mode whatever
-  // was stored. Push registration, the badge sync and the settings page all
-  // read the stored mode, so it is corrected there, not per reader.
-  it('stores direct mode for a zm-api profile that still has the Event Server default', () => {
-    useNotificationStore.getState().updateProfileSettings('profile-1', { enabled: true, notificationMode: 'es' });
+  // zm-api ships no Event Server, but one can run beside it, so a zm-api
+  // profile follows its stored mode like any other.
+  describe('zm-api profile', () => {
+    const v3Profile = { ...defaultProfile, backend: 'zmapi-v3' } as typeof defaultProfile;
 
-    renderHook(() =>
-      useNotificationAutoConnect(makeParams({
-        currentProfile: { ...defaultProfile, backend: 'zmapi-v3' } as typeof defaultProfile,
-      })),
-    );
+    it('connects to the Event Server when that mode is stored', async () => {
+      const params = makeParams({ currentProfile: v3Profile });
+      renderHook(() => useNotificationAutoConnect(params));
 
-    expect(useNotificationStore.getState().getProfileSettings('profile-1').notificationMode).toBe('direct');
-  });
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
-  it('leaves the stored mode of a legacy profile alone', () => {
-    useNotificationStore.getState().updateProfileSettings('profile-1', { enabled: true, notificationMode: 'es' });
+      expect(params.connect).toHaveBeenCalledWith('profile-1', 'admin', 'secret', 'http://zm.local');
+      expect(mockStartEventPoller).not.toHaveBeenCalled();
+    });
 
-    renderHook(() =>
-      useNotificationAutoConnect(makeParams({
-        currentProfile: { ...defaultProfile, backend: 'legacy' } as typeof defaultProfile,
-      })),
-    );
+    it('reconnects the Event Server socket when the network returns', () => {
+      const params = makeParams({ currentProfile: v3Profile });
+      renderHook(() => useNotificationAutoConnect(params));
 
-    expect(useNotificationStore.getState().getProfileSettings('profile-1').notificationMode).toBe('es');
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+      });
+
+      expect(params.reconnect).toHaveBeenCalled();
+    });
+
+    it('leaves a stored Event Server mode in the store', () => {
+      useNotificationStore.getState().updateProfileSettings('profile-1', { enabled: true, notificationMode: 'es' });
+
+      renderHook(() => useNotificationAutoConnect(makeParams({ currentProfile: v3Profile })));
+
+      expect(useNotificationStore.getState().getProfileSettings('profile-1').notificationMode).toBe('es');
+    });
   });
 });
