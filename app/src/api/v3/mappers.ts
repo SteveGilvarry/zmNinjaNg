@@ -282,8 +282,8 @@ export function mapStorage(s: StorageResponse): Storage {
     Scheme: s.scheme ?? null,
     ServerId: s.server_id == null ? null : String(s.server_id),
     Enabled: s.enabled == null ? undefined : Boolean(s.enabled),
-    DiskTotalSpace: s.disk_total_space ?? null,
-    DiskUsedSpace: s.disk_used_space ?? null,
+    DiskTotalSpace: s.filesystem?.total_bytes ?? null,
+    DiskUsedSpace: s.filesystem?.used_bytes ?? null,
   };
 }
 

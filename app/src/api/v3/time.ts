@@ -1,19 +1,19 @@
 /**
  * Time API - v3 (zm-api) implementation.
  *
- * zm-api exposes no server-timezone endpoint, so fall back to the device's
- * resolved timezone. Date formatting in the app already tolerates this.
- *
- * The client and token parameters are unused but kept so the signature matches
- * the legacy implementation and api/time.ts can dispatch on backend alone.
+ * The server's timezone is `timezone` on GET /api/v3/system/locale. A failed
+ * read throws, as legacy's does, so a caller keeps the timezone it already
+ * has instead of saving the device's as the server's.
  */
 
 import type { ApiClient } from '../client';
+import { SystemLocaleResponseSchema } from './types';
 
-export async function getServerTimeZone(_client: ApiClient, _token?: string): Promise<string> {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
+/** `token` is used when the auth store holds none yet. */
+export async function getServerTimeZone(client: ApiClient, token?: string): Promise<string> {
+  const response = await client.get('/api/v3/system/locale', {
+    intent: 'Fetch server timezone',
+    ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+  });
+  return SystemLocaleResponseSchema.parse(response.data).timezone;
 }

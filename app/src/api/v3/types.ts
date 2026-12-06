@@ -282,6 +282,8 @@ export const SystemStatusResponseSchema = z
   .passthrough();
 export type SystemStatusResponse = z.infer<typeof SystemStatusResponseSchema>;
 
+export const SystemLocaleResponseSchema = z.object({ timezone: z.string().min(1) }).passthrough();
+
 // ── Configs ─────────────────────────────────────────────────────────────────────
 export const ConfigResponseSchema = z
   .object({
@@ -315,8 +317,15 @@ export const StorageResponseSchema = z
     server_id: z.coerce.number().nullable().optional(),
     scheme: z.string().nullable().optional(),
     disk_space: z.coerce.number().nullable().optional(),
-    disk_total_space: z.coerce.number().nullable().optional(),
-    disk_used_space: z.coerce.number().nullable().optional(),
+    /** Live figures for the filesystem holding `path`. `disk_space` above is the configured capacity. */
+    filesystem: z
+      .object({
+        total_bytes: z.coerce.number().nullable().optional(),
+        used_bytes: z.coerce.number().nullable().optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
   })
   .passthrough();
 export type StorageResponse = z.infer<typeof StorageResponseSchema>;

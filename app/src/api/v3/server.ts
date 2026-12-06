@@ -17,7 +17,6 @@ import {
   PaginatedEventsResponseSchema,
 } from './types';
 import { mapConfig, mapStorage, mapServer } from './mappers';
-import { V3_HEALTH_CHECK_PATH } from '../../lib/zm/zm-constants';
 
 async function getSystemStats(client: ApiClient) {
   const response = await client.get('/api/v3/system/status', {
@@ -77,13 +76,14 @@ export async function getLatestServerStat(
   };
 }
 
+/**
+ * Whether ZoneMinder is running, from `running` on /system/status. The health
+ * check would only prove that zm-api itself answers.
+ */
 export async function getDaemonCheck(client: ApiClient, _apiBaseUrl?: string): Promise<boolean> {
   try {
-    await client.get(V3_HEALTH_CHECK_PATH, {
-      intent: 'Server health check',
-      headers: { 'Skip-Auth': 'true' },
-    });
-    return true;
+    const response = await client.get('/api/v3/system/status', { intent: 'Check ZoneMinder is running' });
+    return SystemStatusResponseSchema.parse(response.data).running === true;
   } catch {
     return false;
   }

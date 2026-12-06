@@ -377,13 +377,14 @@ export async function bootstrapSSLTrust(
  * Every legacy step below - the ZMS path, go2rtc, multi-port streaming, the
  * multi-server map - reads legacy server config that v3 does not serve; v3
  * streams from its own /api/v3/live endpoints instead. So this authenticates,
- * records the server version, and stops.
+ * records the server version, reads the server timezone, and stops.
  */
 async function performBootstrapV3(profile: Profile, context: BootstrapContext): Promise<void> {
   await bootstrapSSLTrust(profile);
   // loginV3 fills the version fields the auth store records, so there is no
   // separate version step here.
   await bootstrapAuth(profile, context);
+  await bootstrapTimezone(profile, context);
 }
 
 export async function performBootstrap(
