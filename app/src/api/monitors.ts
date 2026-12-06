@@ -39,11 +39,12 @@ export function getMonitor(client: ApiClient, monitorId: string): Promise<Monito
 export function getControl(
   client: ApiClient,
   controlId: string,
-  monitorId?: string,
+  monitorId: string,
 ): Promise<ControlData> {
-  // v3 PTZ capabilities are keyed by monitor, not by control id.
+  // v3 PTZ capabilities are keyed by monitor, not by control id. monitorId is
+  // required so a caller can't hand zm-api a control id as a monitor id.
   return client.backend === 'zmapi-v3'
-    ? v3controls.getControl(client, monitorId ?? controlId)
+    ? v3controls.getControl(client, monitorId)
     : legacy.getControl(client, controlId);
 }
 

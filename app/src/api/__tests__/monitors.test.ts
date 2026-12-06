@@ -137,7 +137,7 @@ describe('Monitors API', () => {
   it('fetches control data for a monitor', async () => {
     mockGet.mockResolvedValue({ data: { control: { Control: { Id: '1' } } } });
 
-    const control = await getControl(mockClient, '1');
+    const control = await getControl(mockClient, '1', '5');
 
     expect(mockGet).toHaveBeenCalledWith('/controls/1.json', expect.objectContaining({ intent: expect.any(String) }));
     expect(control.control.Control.Id).toBe('1');

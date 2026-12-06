@@ -142,8 +142,8 @@ export default function MonitorDetail() {
 
   // Fetch control capabilities if monitor is controllable
   const { data: controlData } = useQuery({
-    queryKey: queryKeys.control(ownerProfile?.id, monitor?.Monitor.ControlId),
-    queryFn: () => getControl(resolveClient(routeProfileId), monitor!.Monitor.ControlId!),
+    queryKey: queryKeys.control(ownerProfile?.id, monitor?.Monitor.ControlId, monitor?.Monitor.Id),
+    queryFn: () => getControl(resolveClient(routeProfileId), monitor!.Monitor.ControlId!, monitor!.Monitor.Id),
     enabled: dataEnabled && !!monitor?.Monitor.ControlId && monitor.Monitor.Controllable === '1',
   });
 

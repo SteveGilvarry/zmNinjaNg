@@ -13,6 +13,7 @@ import { asProfileId, type BackendKind } from '../types';
 
 vi.mock('../legacy/monitors');
 vi.mock('../v3/monitors');
+vi.mock('../v3/controls');
 vi.mock('../legacy/events');
 vi.mock('../v3/events');
 vi.mock('../legacy/groups');
@@ -28,6 +29,7 @@ vi.mock('../v3/users');
 
 import * as legacyMonitors from '../legacy/monitors';
 import * as v3Monitors from '../v3/monitors';
+import * as v3Controls from '../v3/controls';
 import * as legacyEvents from '../legacy/events';
 import * as v3Events from '../v3/events';
 import * as legacyGroups from '../legacy/groups';
@@ -41,7 +43,7 @@ import * as v3Server from '../v3/server';
 import * as legacyUsers from '../legacy/users';
 import * as v3Users from '../v3/users';
 
-import { getMonitors, getMonitor, setMonitorEnabled } from '../monitors';
+import { getMonitors, getMonitor, getControl, setMonitorEnabled } from '../monitors';
 import { getEvents, deleteEvent, getMonitorEventsSince } from '../events';
 import { getGroups } from '../groups';
 import { changeState } from '../states';
@@ -166,6 +168,12 @@ describe('backend dispatch', () => {
 
     expect(v3().mock.calls).toHaveLength(1);
     expect(legacy().mock.calls).toHaveLength(0);
+  });
+
+  it('asks zm-api for PTZ capabilities by monitor id, never by control id', () => {
+    getControl(v3Client, '7', '3');
+
+    expect(vi.mocked(v3Controls.getControl)).toHaveBeenCalledWith(v3Client, '3');
   });
 
   it('passes the client through to the implementation it picked', () => {

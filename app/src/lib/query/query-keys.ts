@@ -43,9 +43,9 @@ export const queryKeys = {
   /** Live alarm status for a monitor. */
   monitorAlarmStatus: (profileId: MaybeProfileId, monitorId: string | undefined) =>
     ['monitor-alarm-status', profileId, monitorId] as const,
-  /** PTZ control capabilities for a monitor's control id. */
-  control: (profileId: MaybeProfileId, controlId: string | null | undefined) =>
-    ['control', profileId, controlId] as const,
+  /** PTZ control capabilities. Legacy keys them by control id, zm-api by monitor, so both are in the key. */
+  control: (profileId: MaybeProfileId, controlId: string | null | undefined, monitorId: string | null | undefined) =>
+    ['control', profileId, controlId, monitorId] as const,
   /** Stream path probe result for one nph-zms URL (refs #603). */
   zmsProbe: (profileId: MaybeProfileId, recordingUrl: string) =>
     ['zms-probe', profileId, recordingUrl] as const,
