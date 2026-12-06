@@ -528,6 +528,9 @@ export const ZMS_STREAM_DEAD_POLLS = 2;
 /** Share of an event stream's reported duration past which it counts as played to the end. */
 export const ZMS_EVENT_END_FRACTION = 0.99;
 
+/** Roughly how often a playing media element fires `timeupdate`. Browsers vary between 15 and 250 ms; this is the upper bound. */
+export const MEDIA_TIMEUPDATE_INTERVAL_MS = 250;
+
 /** Slack after a stream's predicted end before the extra status check, so the check lands after zms has paused. */
 export const ZMS_END_CHECK_MARGIN_MS = 250;
 

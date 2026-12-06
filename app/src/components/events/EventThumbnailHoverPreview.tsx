@@ -1,9 +1,10 @@
 /**
  * Event Thumbnail Hover Preview
  *
- * Wrapper that plays the event via ZMS on hover. A fresh connkey is
- * generated when the preview opens; on close, CMD_QUIT is sent to tear
- * down the stream.
+ * Wrapper that plays the event on hover. On a legacy profile it plays via
+ * ZMS: a fresh connkey is generated when the preview opens; on close,
+ * CMD_QUIT is sent to tear down the stream. On a zm-api profile, which has
+ * no ZMS, it plays the recorded MP4 (V3EventHoverPlayer).
  */
 
 import { useEffect, useMemo, type ReactNode } from 'react';
@@ -18,6 +19,7 @@ import { sendDelayedCmdQuit, cancelPendingQuit } from '../../lib/zm/zms-quit';
 import { DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE } from '../../stores/settings';
 import { useZmsEventProgress, type ZmsProbe } from '../../hooks/useZmsEventProgress';
 import { asProfileId, type Event } from '../../api/types';
+import { V3EventHoverPlayer } from './V3EventHoverPlayer';
 
 export interface EventZmsHoverDescriptor {
   eventId: string;
@@ -64,19 +66,45 @@ export function EventThumbnailHoverPreview({
   );
 }
 
-/**
- * Inner player, only mounted while the preview is open.
- * Mount: new connkey + event ZMS stream. Unmount: CMD_QUIT.
- * With `onProbe`, it plays the event once instead of looping, holds the last
- * frame, and polls the stream's status (Sequence play, refs #534).
- */
-export function EventZmsHoverPlayer({
-  descriptor,
-  onProbe,
-}: {
+interface HoverPlayerProps {
   descriptor: EventZmsHoverDescriptor;
   onProbe?: (probe: ZmsProbe) => void;
-}) {
+}
+
+/**
+ * Inner player, only mounted while the preview is open. Picks the player for
+ * the owning profile's backend; branching in this thin wrapper keeps the hook
+ * order in each player unconditional. With `onProbe`, the event plays once
+ * instead of looping and reports its progress (Sequence play, refs #534).
+ */
+export function EventZmsHoverPlayer({ descriptor, onProbe }: HoverPlayerProps) {
+  const ownerProfileId = descriptor.profileId ? asProfileId(descriptor.profileId) : undefined;
+  const { profile: ownerProfile } = useProfileById(ownerProfileId);
+  // Previews are selection-scoped: they follow the current selection, not
+  // the owning server (refs #536).
+  const { settings: selectionSettings } = useCurrentProfile();
+  const { token, isFresh } = useFreshAccessToken(ownerProfileId);
+
+  if (ownerProfile?.backend !== 'zmapi-v3') {
+    return <ZmsHoverPlayer descriptor={descriptor} onProbe={onProbe} />;
+  }
+  return (
+    <V3EventHoverPlayer
+      baseUrl={ownerProfile.apiUrl}
+      eventId={descriptor.eventId}
+      token={isFresh ? token : null}
+      rate={selectionSettings.hoverPreviewPlaybackRate ?? DEFAULT_HOVER_PREVIEW_PLAYBACK_RATE}
+      name={descriptor.name}
+      onProbe={onProbe}
+    />
+  );
+}
+
+/**
+ * The ZMS player. Mount: new connkey + event ZMS stream. Unmount: CMD_QUIT.
+ * With `onProbe` it holds the last frame and polls the stream's status.
+ */
+function ZmsHoverPlayer({ descriptor, onProbe }: HoverPlayerProps) {
   const ownerProfileId = descriptor.profileId ? asProfileId(descriptor.profileId) : undefined;
   const { profile: ownerProfile, settings } = useProfileById(ownerProfileId);
   // Previews are selection-scoped: they follow the current selection, not
