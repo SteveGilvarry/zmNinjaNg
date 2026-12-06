@@ -736,7 +736,9 @@ export default function EventDetail() {
                 profileId={ownerProfile.id}
                 eventId={event.Event.Id}
                 baseUrl={ownerProfile.apiUrl}
-                autoplay={settings.eventVideoAutoplay}
+                autoplay={selectionSettings.eventVideoAutoplay || continuousPlay}
+                onEnded={handleVideoEnded}
+                suspended={frameViewerOpen || contextPanelOpen}
                 className="w-full h-full"
               />
             </div>

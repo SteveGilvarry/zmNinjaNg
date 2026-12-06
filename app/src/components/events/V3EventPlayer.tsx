@@ -28,13 +28,35 @@ export interface V3EventPlayerProps {
   baseUrl: string;
   className?: string;
   autoplay?: boolean;
+  /** The recording played to its end. Continuous play moves to the next event on this. */
+  onEnded?: () => void;
+  /** Something covers the player (frame viewer, Nearby panel): hold, and resume when it clears. */
+  suspended?: boolean;
 }
 
-export function V3EventPlayer({ profileId, eventId, baseUrl, className = '', autoplay = false }: V3EventPlayerProps) {
+export function V3EventPlayer({
+  profileId, eventId, baseUrl, className = '', autoplay = false, onEnded, suspended = false,
+}: V3EventPlayerProps) {
   const { t } = useTranslation();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [error, setError] = useState(false);
   const [poster, setPoster] = useState<string | undefined>(undefined);
+  // Whether the hold below paused it: a recording the user paused stays paused.
+  const heldRef = useRef(false);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (suspended) {
+      if (!video.paused) {
+        heldRef.current = true;
+        video.pause();
+      }
+    } else if (heldRef.current) {
+      heldRef.current = false;
+      video.play().catch(() => { /* ignore */ });
+    }
+  }, [suspended]);
 
   useEffect(() => {
     if (!eventId || !baseUrl) return;
@@ -107,6 +129,7 @@ export function V3EventPlayer({ profileId, eventId, baseUrl, className = '', aut
       controls
       playsInline
       poster={poster}
+      onEnded={onEnded}
       data-testid="v3-event-video"
     >
       {/* Surveillance recordings carry no caption track. An empty one states
