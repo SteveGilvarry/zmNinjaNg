@@ -13,6 +13,7 @@ import type { ZMAlarmEvent, ConnectionState } from '../../types/notifications';
 import { seedProfiles, resetProfileFixture } from '../../tests/profile-fixture';
 import { resetFakeStoreGates } from '../../tests/fake-store-gates';
 import { markSessionActive, markAllSessionsInactive } from '../../services/session-flags';
+import { getSession } from '../../services/sessions';
 
 const mockService = {
   connect: vi.fn().mockResolvedValue(undefined),
@@ -635,6 +636,37 @@ describe('Notification Store', () => {
       // `connections` happens to know about (refs #337 round 2 minor #3).
       expect(resetAllNotificationServices).toHaveBeenCalledTimes(1);
     });
+  });
+
+  // zm-api has no index.php: an alert's picture is the event thumbnail on the
+  // API address, for the Event Server socket and the poller alike.
+  describe('on a zm-api profile', () => {
+    const v3Session = { client: {}, backend: 'zmapi-v3' } as unknown as ReturnType<typeof getSession>;
+    beforeEach(() => vi.mocked(getSession).mockReturnValue(v3Session));
+    afterEach(() => vi.mocked(getSession).mockReturnValue({ client: {} } as unknown as ReturnType<typeof getSession>));
+
+    it('builds the Event Server fallback picture from the zm-api thumbnail', async () => {
+      useNotificationStore.getState().updateProfileSettings(profileId, { enabled: true, host: 'es.example.com' });
+
+      await useNotificationStore.getState().connect(profileId, 'admin', 'secret', 'http://zm.local');
+
+      const [, providers] = mockService.connect.mock.calls[0];
+      expect(providers.buildEventImageUrl(42, 'tok')).toBe('http://profile-1.test/api/api/v3/events/42/thumbnail?token=tok');
+    });
+
+    it('gives the poller the zm-api address to build pictures from', async () => {
+      await startEventPoller(profileId);
+
+      const [, deps] = mockPollerStart.mock.calls[0];
+      expect(deps.getV3ApiUrl()).toBe('http://profile-1.test/api');
+    });
+  });
+
+  it('gives the poller no zm-api address on a legacy profile', async () => {
+    await startEventPoller(profileId);
+
+    const [, deps] = mockPollerStart.mock.calls[0];
+    expect(deps.getV3ApiUrl()).toBeUndefined();
   });
 
   it('startEventPoller wires store-derived deps into the poller', async () => {

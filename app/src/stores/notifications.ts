@@ -19,6 +19,7 @@ import { log, LogLevel } from '../lib/logger';
 import { Platform } from '../lib/platform';
 import { getAppVersion } from '../lib/version';
 import { getEventImageUrl } from '../lib/zm/url-builder';
+import { v3EventThumbnailUrl } from '../lib/v3-url-builder';
 import { getEffectiveMinStreamingPort } from '../lib/monitor/multiport';
 import { updateNotification } from '../api/notifications';
 import { getSession } from '../services/sessions';
@@ -775,16 +776,29 @@ function selectionBandwidthMode(): BandwidthMode {
 }
 
 /**
+ * The profile's API address when it is on zm-api, which has no index.php
+ * image view: an alert's picture is the event thumbnail there. Undefined on a
+ * legacy profile.
+ */
+function v3ApiUrlOf(profileId: string): string | undefined {
+  if (getSession(asProfileId(profileId)).backend !== 'zmapi-v3') return undefined;
+  return useProfileStore.getState().profiles.find((p) => p.id === profileId)?.apiUrl;
+}
+
+/**
  * Build the providers injected into ZMNotificationService.connect.
  */
 function _buildServiceProviders(profileId: string, portalUrl: string): ZMNotificationProviders {
   return {
     getFreshAccessToken: () => useAuthStore.getState().getFreshAccessToken(asProfileId(profileId)),
-    buildEventImageUrl: (eventId, token) =>
-      getEventImageUrl(portalUrl, String(eventId), 'snapshot', {
+    buildEventImageUrl: (eventId, token) => {
+      const v3ApiUrl = v3ApiUrlOf(profileId);
+      if (v3ApiUrl) return v3EventThumbnailUrl(v3ApiUrl, eventId, token);
+      return getEventImageUrl(portalUrl, String(eventId), 'snapshot', {
         token: token ?? undefined,
         width: NOTIFICATIONS_SERVICE.snapshotImageWidth,
-      }),
+      });
+    },
     getKeepaliveIntervalMs: () => getBandwidthSettings(selectionBandwidthMode()).wsKeepaliveInterval,
   };
 }
@@ -831,6 +845,7 @@ export function startEventPoller(profileId: string): Promise<void> {
       return profiles.find((p) => p.id === profileId)?.portalUrl;
     },
     getMinStreamingPort: () => getEffectiveMinStreamingPort(profileId),
+    getV3ApiUrl: () => v3ApiUrlOf(profileId),
   };
   return getEventPoller(profileId).start(profileId, deps);
 }

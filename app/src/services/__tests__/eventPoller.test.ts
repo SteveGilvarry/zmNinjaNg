@@ -73,6 +73,7 @@ function makeDeps() {
     getPollIntervalMs: vi.fn((): number => 30_000),
     getPortalUrl: vi.fn((): string | undefined => 'http://zm.local'),
     getMinStreamingPort: vi.fn((): number | undefined => undefined),
+    getV3ApiUrl: vi.fn((): string | undefined => undefined),
   };
 }
 
@@ -218,6 +219,25 @@ describe('EventPollerService', () => {
       '300',
       'snapshot',
       expect.objectContaining({ token: 'test-token' }),
+    );
+  });
+
+  // zm-api has no index.php image view; its picture is the event thumbnail.
+  it('builds the picture from the zm-api thumbnail on a zm-api profile', async () => {
+    deps.getV3ApiUrl.mockReturnValue('http://zm.local:8080');
+    mockGetEvents.mockResolvedValueOnce({ events: [] });
+
+    const poller = getEventPoller('profile-1');
+    await poller.start('profile-1', deps);
+
+    mockGetEvents.mockResolvedValueOnce({ events: [makeEvent(300)] });
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(deps.onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        EventId: 300,
+        ImageUrl: 'http://zm.local:8080/api/v3/events/300/thumbnail?token=test-token',
+      }),
     );
   });
 

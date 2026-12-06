@@ -18,6 +18,7 @@ import { NOTIFICATIONS_SERVICE } from '../lib/zmninja-ng-constants';
 import type { ZMAlarmEvent } from '../types/notifications';
 import { log, LogLevel } from '../lib/logger';
 import { getSession } from './sessions';
+import { v3EventThumbnailUrl } from '../lib/v3-url-builder';
 import { asProfileId } from '../api/types';
 
 /**
@@ -36,6 +37,9 @@ export interface EventPollerDeps {
   getPortalUrl: () => string | undefined;
   /** Effective multi-port streaming base port, or undefined when disabled. */
   getMinStreamingPort: () => number | undefined;
+  /** The profile's API address when it is on zm-api, where the picture is the
+   *  event thumbnail; undefined on a legacy profile. */
+  getV3ApiUrl: () => string | undefined;
 }
 
 function parseEventId(id: string | number): number {
@@ -259,14 +263,18 @@ class EventPollerService {
               asProfileId(this.profileId),
             )
           : undefined;
-        const imageUrl = eventPortalUrl && accessToken
-          ? getEventImageUrl(eventPortalUrl, String(eventId), 'snapshot', {
-              token: accessToken,
-              width: NOTIFICATIONS_SERVICE.snapshotImageWidth,
-              minStreamingPort: deps.getMinStreamingPort(),
-              monitorId: String(event.Event.MonitorId),
-            })
-          : undefined;
+        const v3ApiUrl = deps.getV3ApiUrl();
+        let imageUrl: string | undefined;
+        if (accessToken && v3ApiUrl) {
+          imageUrl = v3EventThumbnailUrl(v3ApiUrl, eventId, accessToken);
+        } else if (accessToken && eventPortalUrl) {
+          imageUrl = getEventImageUrl(eventPortalUrl, String(eventId), 'snapshot', {
+            token: accessToken,
+            width: NOTIFICATIONS_SERVICE.snapshotImageWidth,
+            minStreamingPort: deps.getMinStreamingPort(),
+            monitorId: String(event.Event.MonitorId),
+          });
+        }
 
         log.notifications('Event poller found new event', LogLevel.INFO, {
           eventId, monitorName, cause,
