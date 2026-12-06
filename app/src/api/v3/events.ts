@@ -16,6 +16,11 @@ import {
 import { mapEventData } from './mappers';
 import { log, LogLevel } from '../../lib/logger';
 import { getExcludedMonitorIds } from '../../lib/profile/profile-settings';
+import { API_PAGINATION } from '../../lib/zmninja-ng-constants';
+import { V3_FILTER_PREVIEW_PATH } from '../../lib/zm/zm-constants';
+import { buildEventRules, monitorIdsOf, monitorRules, textRules, toV3Timestamp, type FilterRule } from './event-query';
+
+export { toV3Timestamp };
 
 const SORT_MAP: Record<string, string> = {
   StartDateTime: 'start_time',
@@ -28,84 +33,31 @@ const SORT_MAP: Record<string, string> = {
   Id: 'id',
 };
 
-/**
- * The v3 server parses start_time/end_time as RFC3339 and rejects a naive
- * datetime ("2026-06-08T19:27:31" => 400 "premature end of input"). Legacy
- * filters carry naive local wall-clock strings, so convert them to a full
- * RFC3339 instant. Strings that already carry a zone (Z or +hh:mm) pass through.
- */
-export function toV3Timestamp(value: string): string {
-  const v = value.trim().replace(' ', 'T');
-  if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(v)) return v;
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? v : d.toISOString();
-}
-
-function buildEventParams(filters: EventFilters): Record<string, string | number> {
-  const params: Record<string, string | number> = {};
-  // v3 takes a single monitor_id; comma lists are filtered client-side instead.
-  if (filters.monitorId && !filters.monitorId.includes(',')) {
-    params.monitor_id = filters.monitorId.trim();
-  }
-  if (filters.startDateTime) params.start_time = toV3Timestamp(filters.startDateTime);
-  if (filters.endDateTime) params.end_time = toV3Timestamp(filters.endDateTime);
-  if (filters.minAlarmFrames) params.alarm_frames_min = filters.minAlarmFrames;
-  if (filters.archived !== undefined) params.archived = filters.archived ? 'true' : 'false';
-  // zm-api matches cause as a substring; the app only sends the literal 'Linked'.
-  if (filters.cause) params.cause = filters.cause;
+/** Sort and direction as GET /events takes them. */
+function listSortParams(filters: EventFilters): Record<string, string> {
+  const params: Record<string, string> = {};
   if (filters.sort) params.sort = SORT_MAP[filters.sort] ?? 'start_time';
   if (filters.direction) params.direction = filters.direction;
   return params;
 }
 
-/**
- * zm-api has no upper bound on start time and no cause exclusion, so those two
- * filters run here, over the page the server returned. A busy window can come
- * back short of `limit` as a result.
- */
-function passesClientFilters(e: EventData, filters: EventFilters): boolean {
-  if (filters.startDateTimeMax) {
-    const start = Date.parse(toV3Timestamp(e.Event.StartDateTime));
-    if (start > Date.parse(toV3Timestamp(filters.startDateTimeMax))) return false;
-  }
-  if (filters.causeExclude && new RegExp(filters.causeExclude).test(e.Event.Cause ?? '')) {
-    return false;
-  }
-  return true;
-}
-
-/** Monitor ids to keep when a comma-separated monitorId filter was supplied. */
-function monitorIdAllowList(filters: EventFilters): Set<string> | null {
-  if (!filters.monitorId || !filters.monitorId.includes(',')) return null;
-  return new Set(filters.monitorId.split(',').map((id) => id.trim()));
-}
-
-export async function getEvents(
+/** POST /filters/preview: one page of the events matching `rules`. */
+async function previewEvents(
   client: ApiClient,
-  profileId: ProfileId,
-  filters: EventFilters = {},
-): Promise<EventsResponse> {
-  const desiredLimit = filters.limit || 100;
-  const params = { page: 1, page_size: desiredLimit, ...buildEventParams(filters) };
+  rules: FilterRule[],
+  sort: { field: string; dir: 'asc' | 'desc' } | undefined,
+  pageSize: number,
+  intent: string,
+) {
+  const response = await client.post(
+    V3_FILTER_PREVIEW_PATH,
+    { where: { match: 'all', rules }, ...(sort ? { sort } : {}) },
+    { params: { page: 1, page_size: pageSize }, intent },
+  );
+  return PaginatedEventsResponseSchema.parse(response.data);
+}
 
-  const response = await client.get('/api/v3/events', {
-    params,
-    intent: 'Fetch events list',
-  });
-  const page = PaginatedEventsResponseSchema.parse(response.data);
-
-  const excluded = new Set(getExcludedMonitorIds(profileId));
-  const allow = monitorIdAllowList(filters);
-
-  let events: EventData[] = page.items.map(mapEventData);
-  events = events.filter((e) => {
-    if (excluded.has(e.Event.MonitorId)) return false;
-    if (allow && !allow.has(e.Event.MonitorId)) return false;
-    return passesClientFilters(e, filters);
-  });
-  events = events.slice(0, desiredLimit);
-
-  const totalCount = page.total;
+function eventsResponse(events: EventData[], limit: number, page: { total: number; last_page: number; current_page: number }): EventsResponse {
   return {
     events,
     pagination: {
@@ -115,12 +67,100 @@ export async function getEvents(
       count: events.length,
       prevPage: page.current_page > 1,
       nextPage: page.current_page < page.last_page,
-      limit: desiredLimit,
-      totalCount,
+      limit,
+      totalCount: page.total,
     },
   };
 }
 
+/**
+ * Events carrying any of `tagIds`. The filter preview has no tag field, so
+ * this is the one query that goes through GET /events, which takes a tag list
+ * but only one monitor, an inclusive start and substring text matches. What it
+ * can't take is filtered over the returned page, which can then come up short.
+ */
+async function getEventsByTag(
+  client: ApiClient,
+  filters: EventFilters,
+  tagIds: string[],
+  excluded: Set<string>,
+  limit: number,
+): Promise<EventsResponse> {
+  const monitorIds = monitorIdsOf(filters);
+  const params: Record<string, string | number> = { page: 1, page_size: limit, tag_id: tagIds.join(','), ...listSortParams(filters) };
+  if (monitorIds.length === 1) params.monitor_id = monitorIds[0];
+  if (filters.startDateTime) params.start_time = toV3Timestamp(filters.startDateTime);
+  if (filters.minAlarmFrames) params.alarm_frames_min = filters.minAlarmFrames;
+  if (filters.archived) params.archived = 'true';
+
+  const response = await client.get('/api/v3/events', { params, intent: 'Fetch tagged events' });
+  const page = PaginatedEventsResponseSchema.parse(response.data);
+
+  const allow = monitorIds.length > 1 ? new Set(monitorIds) : null;
+  const before = (value: string, bound: string | undefined) =>
+    !bound || Date.parse(toV3Timestamp(value)) <= Date.parse(toV3Timestamp(bound));
+  // Every text pattern runs here: GET's substring match can't take `.*`.
+  const text = [
+    filters.cause && { regex: filters.cause, field: 'Cause' as const, negate: false },
+    filters.causeExclude && { regex: filters.causeExclude, field: 'Cause' as const, negate: true },
+    filters.notesRegexp && { regex: filters.notesRegexp, field: 'Notes' as const, negate: false },
+  ].flatMap((t) => (t ? [{ ...t, re: new RegExp(t.regex, 'i') }] : []));
+
+  const events = page.items.map(mapEventData).filter((e) => {
+    if (excluded.has(e.Event.MonitorId) || (allow && !allow.has(e.Event.MonitorId))) return false;
+    if (!before(e.Event.StartDateTime, filters.startDateTimeMax)) return false;
+    if (filters.endDateTime && e.Event.EndDateTime && !before(e.Event.EndDateTime, filters.endDateTime)) return false;
+    return text.every(({ re, field, negate }) => {
+      const value = e.Event[field];
+      return value != null && re.test(value) !== negate;
+    });
+  });
+  return eventsResponse(events, limit, page);
+}
+
+export async function getEvents(
+  client: ApiClient,
+  profileId: ProfileId,
+  filters: EventFilters = {},
+): Promise<EventsResponse> {
+  const limit = filters.limit || API_PAGINATION.eventsPerPage;
+  const nothing = () => eventsResponse([], limit, { total: 0, last_page: 0, current_page: 1 });
+  const excludedIds = getExcludedMonitorIds(profileId);
+  const excluded = new Set(excludedIds);
+
+  // An empty id or tag list is a filter that matches nothing, not "no
+  // filter" (see EventFilters). As in legacy, eventIds wins over tagIds.
+  if (filters.eventIds != null && filters.eventIds.length === 0) return nothing();
+  if (filters.eventIds == null && filters.tagIds != null) {
+    return filters.tagIds.length === 0 ? nothing() : getEventsByTag(client, filters, filters.tagIds, excluded, limit);
+  }
+
+  const { rules, residual } = buildEventRules(filters, excludedIds);
+  let page;
+  if (rules.length === 0) {
+    const response = await client.get('/api/v3/events', {
+      params: { page: 1, page_size: limit, ...listSortParams(filters) },
+      intent: 'Fetch events list',
+    });
+    page = PaginatedEventsResponseSchema.parse(response.data);
+  } else {
+    const sort = filters.sort || filters.direction
+      ? { field: SORT_MAP[filters.sort ?? ''] ?? 'start_time', dir: filters.direction ?? 'desc' }
+      : undefined;
+    page = await previewEvents(client, rules, sort, limit, 'Fetch filtered events');
+  }
+
+  const events = page.items
+    .map(mapEventData)
+    .filter((e) => !excluded.has(e.Event.MonitorId) && residual.every((test) => test(e)))
+    .slice(0, limit);
+  return eventsResponse(events, limit, page);
+}
+
+/**
+ * The nearest event before or after `currentStartDateTime` that passes the
+ * list's monitor, alarm-frame and notes filters: the same three legacy keeps.
+ */
 export async function getAdjacentEvent(
   client: ApiClient,
   profileId: ProfileId,
@@ -128,33 +168,24 @@ export async function getAdjacentEvent(
   currentStartDateTime: string,
   filters: EventFilters = {},
 ): Promise<EventData | null> {
-  const excluded = new Set(getExcludedMonitorIds(profileId));
-  const allow = monitorIdAllowList(filters);
-  const iso = toV3Timestamp(currentStartDateTime);
-
-  // 'next' => later events ascending; 'prev' => earlier events descending.
-  const params: Record<string, string | number> = {
-    page: 1,
-    page_size: excluded.size || allow ? 25 : 5,
-    sort: 'start_time',
-    direction: direction === 'next' ? 'asc' : 'desc',
-    ...(direction === 'next' ? { start_time: iso } : { end_time: iso }),
-  };
-  if (filters.monitorId && !filters.monitorId.includes(',')) {
-    params.monitor_id = filters.monitorId.trim();
-  }
+  const excludedIds = getExcludedMonitorIds(profileId);
+  const text = textRules({ notesRegexp: filters.notesRegexp });
+  const rules: FilterRule[] = [
+    ...monitorRules(filters, excludedIds),
+    ...(filters.minAlarmFrames ? [{ field: 'alarm_frames', op: 'gte', value: filters.minAlarmFrames }] : []),
+    ...text.rules,
+    { field: 'start_time', op: direction === 'next' ? 'gt' : 'lt', value: toV3Timestamp(currentStartDateTime) },
+  ];
 
   try {
-    const response = await client.get('/api/v3/events', { params });
-    const page = PaginatedEventsResponseSchema.parse(response.data);
-    for (const item of page.items) {
-      const data = mapEventData(item);
-      if (data.Event.StartDateTime === currentStartDateTime) continue; // skip self
-      if (excluded.has(data.Event.MonitorId)) continue;
-      if (allow && !allow.has(data.Event.MonitorId)) continue;
-      return data;
-    }
-    return null;
+    const page = await previewEvents(
+      client,
+      rules,
+      { field: 'start_time', dir: direction === 'next' ? 'asc' : 'desc' },
+      text.residual.length > 0 ? API_PAGINATION.eventsPerPage : 1,
+      `Fetch ${direction} event`,
+    );
+    return page.items.map(mapEventData).find((e) => text.residual.every((test) => test(e))) ?? null;
   } catch (err) {
     log.api('Failed to fetch adjacent event (v3)', LogLevel.ERROR, { direction, error: err });
     return null;
@@ -211,36 +242,39 @@ export async function getConsoleEvents(
  *
  * Only the count and the newest timestamp are needed, so this asks for a single
  * event sorted newest-first and reads the total off the pagination envelope.
+ *
+ * "Since" is strict. GET /events treats start_time as inclusive, which counts
+ * the watermark's own event again and leaves a "1 new" badge that never
+ * clears, so a watermarked count goes through the filter preview's `gt`.
  */
 export async function getMonitorEventsSince(
   client: ApiClient,
   monitorId: string,
   since: string | null,
 ): Promise<{ count: number; newest: string | null }> {
-  const params: Record<string, string | number> = {
-    monitor_id: monitorId,
-    page: 1,
-    page_size: 1,
-    sort: 'start_time',
-    direction: 'desc',
-  };
-  // No watermark means this is the first poll for the monitor: ask for its
-  // newest event outright rather than filtering from the beginning of time.
-  if (since !== null) params.start_time = toV3Timestamp(since);
-
-  const response = await client.get('/api/v3/events', {
-    params,
-    intent: `Count events for monitor ${monitorId} since ${since ?? 'the beginning'}`,
-  });
-  const page = PaginatedEventsResponseSchema.parse(response.data);
+  const intent = `Count events for monitor ${monitorId} since ${since ?? 'the beginning'}`;
+  let page;
+  if (since === null) {
+    // First poll for the monitor: ask for its newest event outright.
+    const response = await client.get('/api/v3/events', {
+      params: { monitor_id: monitorId, page: 1, page_size: 1, sort: 'start_time', direction: 'desc' },
+      intent,
+    });
+    page = PaginatedEventsResponseSchema.parse(response.data);
+  } else {
+    page = await previewEvents(
+      client,
+      [
+        { field: 'monitor_id', op: 'eq', value: Number(monitorId) },
+        { field: 'start_time', op: 'gt', value: toV3Timestamp(since) },
+      ],
+      { field: 'start_time', dir: 'desc' },
+      1,
+      intent,
+    );
+  }
 
   const newest = page.items[0] ? mapEventData(page.items[0]).Event.StartDateTime : null;
-
-  log.api('Counted new events for monitor (v3)', LogLevel.DEBUG, {
-    monitorId,
-    since,
-    count: page.total,
-  });
-
+  log.api('Counted new events for monitor (v3)', LogLevel.DEBUG, { monitorId, since, count: page.total });
   return { count: page.total, newest };
 }

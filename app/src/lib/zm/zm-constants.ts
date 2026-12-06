@@ -218,6 +218,9 @@ export const V3_API_PREFIX = '/api/v3';
  */
 export const V3_HEALTH_CHECK_PATH = `${V3_API_PREFIX}/server/health_check`;
 
+/** Runs a structured event filter and returns a page of matching events, without saving it. */
+export const V3_FILTER_PREVIEW_PATH = `${V3_API_PREFIX}/filters/preview`;
+
 /**
  * The Cause ZoneMinder writes on a recording a linked monitor triggered. A
  * monitor linked to another records whenever that one alarms, so these are the
