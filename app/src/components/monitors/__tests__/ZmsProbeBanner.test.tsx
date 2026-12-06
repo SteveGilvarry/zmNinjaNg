@@ -52,4 +52,22 @@ describe('ZmsProbeBanner', () => {
     const banner = await screen.findByTestId('zms-probe-banner');
     expect(banner.textContent).toBe('Shop: monitors.zms_probe_failed:{"status":403,"path":"/cgi-bin/nph-zms"}');
   });
+
+  it('does not probe a zm-api profile, which has no nph-zms to answer', async () => {
+    const profiles = seedProfiles([
+      makeProfile('a', { name: 'Home', cgiUrl: 'http://a.test/cgi-bin/nph-zms' }),
+      makeProfile('b', { name: 'Shop', backend: 'zmapi-v3', cgiUrl: 'http://b.test' }),
+    ]);
+    for (const p of profiles) installApiClient(p.id, fakeApiClient({ '/monitors.json': monitorsBody }));
+    httpGet.mockResolvedValue({ status: 200, statusText: '', data: '', headers: { 'content-type': 'text/html' } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ZmsProbeBanner profileIds={profiles.map((p) => p.id)} />
+      </QueryClientProvider>,
+    );
+    const banner = await screen.findByTestId('zms-probe-banner');
+    expect(banner.textContent).toBe('Home: monitors.zms_probe_failed:{"status":200,"path":"/cgi-bin/nph-zms"}');
+    expect(httpGet.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith('http://b.test'))).toEqual([]);
+  });
 });

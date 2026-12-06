@@ -7,7 +7,7 @@
  * interval of their own. Each URL resolves through the profile's own server
  * map, so a multi-server profile probes one URL per server. Results stay
  * fresh for `ZMS_PROBE.staleTimeMs`; a changed CGI path is a new key, so the
- * next view probes it.
+ * next view probes it. Legacy profiles only: zm-api has no nph-zms.
  */
 
 import { useMemo, useSyncExternalStore } from 'react';
@@ -47,7 +47,9 @@ export function useZmsProbes(profileIds: readonly ProfileId[], { fresh = false }
   const idsKey = profileIds.join('\n');
   const profiles = useMemo(() => {
     const ids = idsKey ? idsKey.split('\n') : [];
-    return allProfiles.filter((p) => ids.includes(p.id));
+    // Only a profile known to be legacy has an nph-zms to ask. zm-api streams
+    // from /api/v3/live, and an unsettled backend is probed once it settles.
+    return allProfiles.filter((p) => ids.includes(p.id) && p.backend === 'legacy');
   }, [allProfiles, idsKey]);
 
   const monitorLists = useQueries({
