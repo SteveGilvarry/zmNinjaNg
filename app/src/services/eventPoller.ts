@@ -1,9 +1,11 @@
 /**
  * Event Poller Service
  *
- * Polls the ZM events API for new events in Direct notification mode on desktop (Electron) and web.
- * New events are fed into the notification store, which triggers the existing
- * sonner toast display via NotificationHandler.
+ * Finds new events in Direct notification mode on desktop (Electron) and web.
+ * On a legacy server it polls the events API. On zm-api it follows the live
+ * event stream (services/eventStream.ts) and polls only when the stream
+ * cannot be opened. New events are fed into the notification store, which
+ * triggers the existing sonner toast display via NotificationHandler.
  *
  * The poller has no zustand imports. Store-derived values (event sink, auth
  * token, poll interval, portal URL) are injected via EventPollerDeps, which
@@ -19,6 +21,7 @@ import type { ZMAlarmEvent } from '../types/notifications';
 import { log, LogLevel } from '../lib/logger';
 import { getSession } from './sessions';
 import { v3EventThumbnailUrl } from '../lib/v3-url-builder';
+import { followEventStream, type StreamEvent } from './eventStream';
 import { asProfileId } from '../api/types';
 
 /**
@@ -41,6 +44,12 @@ export interface EventPollerDeps {
    *  event thumbnail; undefined on a legacy profile. */
   getV3ApiUrl: () => string | undefined;
 }
+
+/** What object detection writes into an event's notes. */
+const DETECTED_NOTES = /detected:/i;
+
+/** Event ids remembered so one event is announced once. */
+const SEEN_EVENTS_MAX = 500;
 
 function parseEventId(id: string | number): number {
   return parseInt(String(id), 10);
@@ -87,6 +96,8 @@ class EventPollerService {
   private namesReloadPromise: Promise<void> | null = null;
   /** Earliest epoch ms at which another reload may run. */
   private namesReloadAfter = 0;
+  /** Closes the zm-api event stream while one is being followed. */
+  private stopStream: (() => void) | null = null;
 
   /**
    * Start polling for new events.
@@ -96,11 +107,11 @@ class EventPollerService {
     // Idempotent for the same profile: a duplicate start() call is a no-op
     // rather than a stop/restart. A different profile *does* tear down and
     // re-init.
-    if (this.timerId && this.profileId === profileId) {
+    if ((this.timerId || this.stopStream) && this.profileId === profileId) {
       log.notifications('Event poller already running: skipping duplicate start', LogLevel.DEBUG, { profileId });
       return;
     }
-    if (this.timerId) {
+    if (this.timerId || this.stopStream) {
       this.stop();
     }
 
@@ -118,7 +129,10 @@ class EventPollerService {
 
     // Load monitor names before first poll so events have real names
     await this._loadMonitorNames();
-    this._pollAndSchedule();
+    if (this.deps !== deps) return;
+    const v3ApiUrl = deps.getV3ApiUrl();
+    if (v3ApiUrl) this._followStream(v3ApiUrl, deps);
+    else this._pollAndSchedule();
   }
 
   /**
@@ -129,6 +143,8 @@ class EventPollerService {
       clearTimeout(this.timerId);
       this.timerId = null;
     }
+    this.stopStream?.();
+    this.stopStream = null;
     this.profileId = null;
     this.deps = null;
     this.seenEventIds.clear();
@@ -198,6 +214,90 @@ class EventPollerService {
     await this.namesReloadPromise;
   }
 
+  /** Hand one new event to the caller, with its camera name and picture. */
+  private async _notify(
+    eventId: number,
+    monitorIdRaw: string,
+    eventCause: string | null | undefined,
+    notes: string | null | undefined,
+    accessToken: string | null,
+  ): Promise<void> {
+    const deps = this.deps;
+    if (!this.profileId || !deps) return;
+    const profileId = asProfileId(this.profileId);
+    const monitorId = parseEventId(monitorIdRaw);
+    // A name we have never seen usually means the startup load lost its
+    // race with auth, not that the monitor is unknown. Try once more
+    // before falling back to a bare id in the notification title.
+    await this._ensureMonitorName(monitorIdRaw);
+    const monitorName = this.monitorNames.get(monitorIdRaw) || `Monitor ${monitorId}`;
+    const cause = eventCause || 'Motion';
+
+    const portalUrl = deps.getPortalUrl();
+    const eventPortalUrl = portalUrl
+      ? getPortalUrlForEvent(monitorIdRaw, this.monitorData, portalUrl, profileId)
+      : undefined;
+    const v3ApiUrl = deps.getV3ApiUrl();
+    let imageUrl: string | undefined;
+    if (accessToken && v3ApiUrl) {
+      imageUrl = v3EventThumbnailUrl(v3ApiUrl, eventId, accessToken);
+    } else if (accessToken && eventPortalUrl) {
+      imageUrl = getEventImageUrl(eventPortalUrl, String(eventId), 'snapshot', {
+        token: accessToken,
+        width: NOTIFICATIONS_SERVICE.snapshotImageWidth,
+        minStreamingPort: deps.getMinStreamingPort(),
+        monitorId: monitorIdRaw,
+      });
+    }
+
+    log.notifications('Event poller found new event', LogLevel.INFO, { eventId, monitorName, cause });
+
+    deps.onEvent({
+      MonitorId: monitorId,
+      MonitorName: monitorName,
+      EventId: eventId,
+      Cause: cause,
+      Name: monitorName,
+      Notes: notes || undefined,
+      ImageUrl: imageUrl,
+    });
+  }
+
+  /**
+   * zm-api pushes events, so there is nothing to poll: follow its stream, and
+   * poll only if the stream cannot be opened at all.
+   */
+  private _followStream(apiUrl: string, deps: EventPollerDeps): void {
+    this.stopStream = followEventStream({
+      apiUrl,
+      getFreshAccessToken: deps.getFreshAccessToken,
+      getRetryDelayMs: deps.getPollIntervalMs,
+      onEvent: (event) => void this._onStreamEvent(event),
+      onUnavailable: () => {
+        if (this.deps !== deps) return;
+        this.stopStream = null;
+        log.notifications('Event stream unavailable; polling instead', LogLevel.INFO, { profileId: this.profileId });
+        this._pollAndSchedule();
+      },
+    });
+  }
+
+  private async _onStreamEvent(event: StreamEvent): Promise<void> {
+    const deps = this.deps;
+    if (!deps || event.type === 'event_end') return;
+    // Object detection writes into the notes after the event has started, so
+    // a detection can arrive on a later `event_updated`.
+    const wanted = deps.getOnlyDetectedEvents()
+      ? DETECTED_NOTES.test(event.notes ?? '')
+      : event.type === 'event_start';
+    if (!wanted || this.seenEventIds.has(event.eventId)) return;
+    if (this.seenEventIds.size >= SEEN_EVENTS_MAX) this.seenEventIds.clear();
+    this.seenEventIds.add(event.eventId);
+
+    const accessToken = await deps.getFreshAccessToken();
+    await this._notify(event.eventId, String(event.monitorId), event.cause, event.notes, accessToken);
+  }
+
   private _pollAndSchedule(): void {
     if (!this.profileId) return;
 
@@ -220,7 +320,7 @@ class EventPollerService {
         direction: 'desc',
       };
       if (deps.getOnlyDetectedEvents()) {
-        filters.notesRegexp = 'detected:';
+        filters.notesRegexp = DETECTED_NOTES.source;
       }
 
       const result = await getEvents(getSession(asProfileId(this.profileId)).client, asProfileId(this.profileId), filters);
@@ -238,7 +338,6 @@ class EventPollerService {
         return;
       }
 
-      const portalUrl = deps.getPortalUrl();
       const accessToken = await deps.getFreshAccessToken();
 
       for (const event of events) {
@@ -247,52 +346,11 @@ class EventPollerService {
 
         this.seenEventIds.add(eventId);
 
-        const monitorId = parseEventId(event.Event.MonitorId);
-        // A name we have never seen usually means the startup load lost its
-        // race with auth, not that the monitor is unknown. Try once more
-        // before falling back to a bare id in the notification title.
-        await this._ensureMonitorName(String(event.Event.MonitorId));
-        const monitorName = this.monitorNames.get(String(event.Event.MonitorId)) || `Monitor ${monitorId}`;
-        const cause = event.Event.Cause || 'Motion';
-
-        const eventPortalUrl = portalUrl
-          ? getPortalUrlForEvent(
-              String(event.Event.MonitorId),
-              this.monitorData,
-              portalUrl,
-              asProfileId(this.profileId),
-            )
-          : undefined;
-        const v3ApiUrl = deps.getV3ApiUrl();
-        let imageUrl: string | undefined;
-        if (accessToken && v3ApiUrl) {
-          imageUrl = v3EventThumbnailUrl(v3ApiUrl, eventId, accessToken);
-        } else if (accessToken && eventPortalUrl) {
-          imageUrl = getEventImageUrl(eventPortalUrl, String(eventId), 'snapshot', {
-            token: accessToken,
-            width: NOTIFICATIONS_SERVICE.snapshotImageWidth,
-            minStreamingPort: deps.getMinStreamingPort(),
-            monitorId: String(event.Event.MonitorId),
-          });
-        }
-
-        log.notifications('Event poller found new event', LogLevel.INFO, {
-          eventId, monitorName, cause,
-        });
-
-        deps.onEvent({
-          MonitorId: monitorId,
-          MonitorName: monitorName,
-          EventId: eventId,
-          Cause: cause,
-          Name: monitorName,
-          Notes: event.Event.Notes || undefined,
-          ImageUrl: imageUrl,
-        });
+        await this._notify(eventId, String(event.Event.MonitorId), event.Event.Cause, event.Event.Notes, accessToken);
       }
 
       // Prevent unbounded growth of seen set
-      if (this.seenEventIds.size > 500) {
+      if (this.seenEventIds.size > SEEN_EVENTS_MAX) {
         this.seenEventIds = new Set(events.map(e => parseEventId(e.Event.Id)));
       }
     } catch (error) {

@@ -1832,8 +1832,9 @@ default for the temporary deregistration connection in ``pushNotifications.ts``.
 Event poller (``services/eventPoller.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Polls the ZM events API for new events in Direct notification mode on desktop
-(Electron) and web. Singleton via ``getEventPoller()``. On mobile, FCM push
+Finds new events in Direct notification mode on desktop (Electron) and web: by
+polling the events API on a legacy server, by following the live event stream
+on zm-api (see the end of this section). Singleton via ``getEventPoller()``. On mobile, FCM push
 handles delivery and the poller never starts.
 
 ``useNotificationAutoConnect`` decides: when ``notificationMode`` is
@@ -1857,6 +1858,27 @@ store imports.
 - When ``onlyDetectedEvents`` is enabled in notification settings, the poller
   adds a ``Notes REGEXP:detected:`` filter, limiting results to events carrying
   object-detection data.
+
+On a zm-api profile the poller does not poll. ``start()`` calls
+``followEventStream`` (``services/eventStream.ts``), which reads
+``GET /api/v3/events/stream`` as Server-Sent Events through
+``httpEventStream`` (``lib/http/sse.ts``). The browser's ``EventSource``
+cannot send the ``Authorization`` header zm-api requires, so the stream is
+read from a ``fetch`` response body.
+
+- ``event_start`` raises the notification. With ``onlyDetectedEvents`` on, it
+  waits for the first message whose notes carry ``detected:``, which is usually
+  a later ``event_updated``, because object detection writes its result after
+  the event starts.
+- zm-api closes the stream when the access token expires. The follower reopens
+  it after ``NOTIFICATIONS_SERVICE.eventStreamReopenMs`` with a fresh token and
+  ``?since=<last event id>``, and the server replays what started in between.
+- A stream that drops after it has worked is reopened after the poll interval.
+- A stream that never opens (an older zm-api, a certificate the page does not
+  trust) falls back to polling for that run. The native HTTP plugin cannot
+  stream, which does not matter here: the poller never starts on mobile.
+- A polled or streamed event on zm-api takes its picture from
+  ``/api/v3/events/{id}/thumbnail``. zm-api has no ``index.php`` image view.
 
 Push registration (``services/pushNotifications.ts``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

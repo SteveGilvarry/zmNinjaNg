@@ -21,6 +21,13 @@ vi.mock('../../api/monitors', () => ({
   getMonitors: mockGetMonitors,
 }));
 
+// The stream follower is scripted: each test drives the deps the poller gave it.
+const { mockFollowEventStream, mockStopStream } = vi.hoisted(() => ({
+  mockFollowEventStream: vi.fn(),
+  mockStopStream: vi.fn(),
+}));
+vi.mock('../eventStream', () => ({ followEventStream: mockFollowEventStream }));
+
 vi.mock('../sessions', () => ({
   getSession: vi.fn(() => ({ client: {} })),
 }));
@@ -222,23 +229,94 @@ describe('EventPollerService', () => {
     );
   });
 
-  // zm-api has no index.php image view; its picture is the event thumbnail.
-  it('builds the picture from the zm-api thumbnail on a zm-api profile', async () => {
-    deps.getV3ApiUrl.mockReturnValue('http://zm.local:8080');
-    mockGetEvents.mockResolvedValueOnce({ events: [] });
+  // zm-api pushes events over a stream, so direct mode there has no poll to wait for.
+  describe('on a zm-api profile', () => {
+    const streamDeps = () => mockFollowEventStream.mock.calls[0][0];
+    const streamEvent = (type: string, eventId: number, notes: string | null = null) =>
+      ({ type, eventId, monitorId: 1, cause: 'Motion', notes });
 
-    const poller = getEventPoller('profile-1');
-    await poller.start('profile-1', deps);
+    beforeEach(() => {
+      deps.getV3ApiUrl.mockReturnValue('http://zm.local:8080');
+      mockFollowEventStream.mockReturnValue(mockStopStream);
+    });
 
-    mockGetEvents.mockResolvedValueOnce({ events: [makeEvent(300)] });
-    await vi.advanceTimersByTimeAsync(30_000);
+    it('follows the event stream and does not poll', async () => {
+      await getEventPoller('profile-1').start('profile-1', deps);
+      await vi.advanceTimersByTimeAsync(120_000);
 
-    expect(deps.onEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
+      expect(streamDeps().apiUrl).toBe('http://zm.local:8080');
+      expect(mockGetEvents).not.toHaveBeenCalled();
+    });
+
+    it('notifies when an event starts, with the camera name and thumbnail', async () => {
+      await getEventPoller('profile-1').start('profile-1', deps);
+
+      streamDeps().onEvent(streamEvent('event_start', 300));
+      streamDeps().onEvent(streamEvent('event_end', 300));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(deps.onEvent).toHaveBeenCalledTimes(1);
+      expect(deps.onEvent).toHaveBeenCalledWith({
+        MonitorId: 1,
+        MonitorName: 'Front Door',
         EventId: 300,
+        Cause: 'Motion',
+        Name: 'Front Door',
+        Notes: undefined,
         ImageUrl: 'http://zm.local:8080/api/v3/events/300/thumbnail?token=test-token',
-      }),
-    );
+      });
+    });
+
+    // Object detection writes its result into the notes after the event starts.
+    it('waits for a detection in the notes when only detected events are wanted', async () => {
+      deps.getOnlyDetectedEvents.mockReturnValue(true);
+      await getEventPoller('profile-1').start('profile-1', deps);
+
+      streamDeps().onEvent(streamEvent('event_start', 301));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deps.onEvent).not.toHaveBeenCalled();
+
+      streamDeps().onEvent(streamEvent('event_updated', 301, 'detected:person'));
+      streamDeps().onEvent(streamEvent('event_updated', 301, 'detected:person, car'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(deps.onEvent).toHaveBeenCalledTimes(1);
+      expect(deps.onEvent).toHaveBeenCalledWith(expect.objectContaining({ EventId: 301, Notes: 'detected:person' }));
+    });
+
+    it('goes back to polling when the stream cannot be opened', async () => {
+      await getEventPoller('profile-1').start('profile-1', deps);
+      expect(mockGetEvents).not.toHaveBeenCalled();
+
+      streamDeps().onUnavailable();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockGetEvents).toHaveBeenCalledTimes(1);
+
+      // zm-api has no index.php image view: a polled event's picture is the thumbnail too.
+      mockGetEvents.mockResolvedValueOnce({ events: [makeEvent(300)] });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deps.onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ ImageUrl: 'http://zm.local:8080/api/v3/events/300/thumbnail?token=test-token' }),
+      );
+    });
+
+    it('closes the stream when stopped', async () => {
+      const poller = getEventPoller('profile-1');
+      await poller.start('profile-1', deps);
+
+      poller.stop();
+
+      expect(mockStopStream).toHaveBeenCalledTimes(1);
+      expect(poller.isRunning()).toBe(false);
+    });
+
+    it('does not open a second stream on a duplicate start', async () => {
+      const poller = getEventPoller('profile-1');
+      await poller.start('profile-1', deps);
+      await poller.start('profile-1', deps);
+
+      expect(mockFollowEventStream).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('omits the image URL when no token is available', async () => {

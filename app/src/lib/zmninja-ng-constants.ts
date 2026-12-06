@@ -355,6 +355,12 @@ export const NOTIFICATIONS_SERVICE = {
   // Width (px) requested for event snapshot images in notifications
   snapshotImageWidth: 600,
 
+  // Pause (ms) before reopening a zm-api event stream the server closed in
+  // good order, which it does when the access token expires. Short, so few
+  // events fall in the gap; non-zero, so a server that closes at once is not
+  // hammered.
+  eventStreamReopenMs: 1000,
+
   // Minimum gap between event-poller reloads of the monitor name map, after an
   // event names a monitor the map does not know. The startup load can lose a
   // race with authentication and leave the map empty, which used to strand

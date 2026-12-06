@@ -31,6 +31,8 @@ import { webHttpRequest } from './http/adapter-web';
 import { recordApiCall } from './assistant/api-capture';
 
 export type { HttpOptions, HttpResponse, HttpProgress, HttpError } from './http/types';
+export { httpEventStream } from './http/sse';
+export type { SseMessage, EventStreamOptions } from './http/sse';
 
 /**
  * Make an HTTP request using the appropriate platform-specific method.
