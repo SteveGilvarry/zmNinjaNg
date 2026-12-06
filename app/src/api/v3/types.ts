@@ -105,6 +105,8 @@ export const MonitorStatusResponseSchema = z
     analysis_fps: z.union([z.string(), z.number()]).optional(),
     capture_bandwidth: z.coerce.number().optional(),
     updated_on: z.string().nullable().optional(),
+    /** idle, prealarm, alarm or alert. Only on the per-monitor route, and only while zmc runs. */
+    alarm_state: z.string().nullable().optional(),
   })
   .passthrough();
 export type MonitorStatusResponse = z.infer<typeof MonitorStatusResponseSchema>;

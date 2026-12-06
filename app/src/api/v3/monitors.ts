@@ -172,18 +172,14 @@ async function patchMonitor(client: ApiClient, monitorId: string, body: Record<s
   await client.patch(`/api/v3/monitors/${monitorId}`, body);
 }
 
-async function alarmControl(
-  client: ApiClient,
-  monitorId: string,
-  action: 'on' | 'off' | 'status',
-): Promise<AlarmStatusResponse> {
-  const response = await client.patch(`/api/v3/monitors/${monitorId}/alarm`, { action }, {
+async function alarmControl(client: ApiClient, monitorId: string, action: 'on' | 'off'): Promise<void> {
+  await client.patch(`/api/v3/monitors/${monitorId}/alarm`, { action }, {
     intent: `Monitor ${monitorId} alarm ${action}`,
   });
-  const data = (response.data ?? {}) as Record<string, unknown>;
-  const status = (data.status ?? data.state ?? 'unknown') as string | number;
-  return { status };
 }
+
+/** zm-api's alarm_state words as ZoneMinder's numeric states, which parseAlarmState reads. */
+const ALARM_STATE_CODES: Record<string, number> = { idle: 0, prealarm: 1, alarm: 2, alert: 3 };
 
 export async function triggerAlarm(client: ApiClient, monitorId: string): Promise<void> {
   await alarmControl(client, monitorId, 'on');
@@ -193,8 +189,17 @@ export async function cancelAlarm(client: ApiClient, monitorId: string): Promise
   await alarmControl(client, monitorId, 'off');
 }
 
+/**
+ * The alarm endpoint answers with the monitor row, which has no alarm state.
+ * The live state is `alarm_state` on GET /monitor-status/{id}, null while the
+ * capture process is down.
+ */
 export async function getAlarmStatus(client: ApiClient, monitorId: string): Promise<AlarmStatusResponse> {
-  return alarmControl(client, monitorId, 'status');
+  const response = await client.get(`/api/v3/monitor-status/${monitorId}`, {
+    intent: `Fetch monitor ${monitorId} alarm state`,
+  });
+  const { alarm_state: alarmState } = MonitorStatusResponseSchema.parse(response.data);
+  return { status: ALARM_STATE_CODES[alarmState?.toLowerCase() ?? ''] ?? 'unknown' };
 }
 
 export async function getDaemonStatus(

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ApiClient } from '../../client';
 import { asProfileId } from '../../types';
-import { getMonitors } from '../monitors';
+import { getMonitors, getAlarmStatus } from '../monitors';
+import { parseAlarmState } from '../../../lib/monitor/alarm-state';
 
 describe('getMonitors', () => {
   // The grid, montage and live-view stepping all read this list, so it has to
@@ -20,5 +21,35 @@ describe('getMonitors', () => {
     const res = await getMonitors(client, asProfileId('p1'), { includeExcluded: true });
 
     expect(res.monitors.map((m) => String(m.Monitor.Id))).toEqual(['3', '1', '2']);
+  });
+});
+
+describe('getAlarmStatus', () => {
+  // The alarm endpoint answers with the monitor row, which carries no alarm
+  // state, so the toggle, the tile border and Live Activity all read
+  // "unknown". The live state is on GET /monitor-status/{id}.
+  function clientWith(status: Record<string, unknown>) {
+    const get = vi.fn().mockResolvedValue({ data: { monitor_id: 1, status: 'Connected', ...status } });
+    const patch = vi.fn().mockResolvedValue({ data: { id: 1, name: 'Door' } });
+    return { client: { backend: 'zmapi-v3', get, patch } as unknown as ApiClient, get, patch };
+  }
+
+  it.each([
+    ['idle', 'idle'],
+    ['prealarm', 'prealarm'],
+    ['alarm', 'alarm'],
+    ['alert', 'alert'],
+  ])('reads %s from the monitor status', async (alarmState, expected) => {
+    const { client, get, patch } = clientWith({ alarm_state: alarmState });
+
+    expect(parseAlarmState(await getAlarmStatus(client, '1'))).toBe(expected);
+    expect(get.mock.calls[0][0]).toBe('/api/v3/monitor-status/1');
+    expect(patch.mock.calls).toEqual([]);
+  });
+
+  it('reads unknown while the capture process is down and reports no state', async () => {
+    const { client } = clientWith({ alarm_state: null });
+
+    expect(parseAlarmState(await getAlarmStatus(client, '1'))).toBe('unknown');
   });
 });
