@@ -788,4 +788,31 @@ describe('useNotificationAutoConnect', () => {
       expect(params.reconnect).toHaveBeenCalledWith(true);
     });
   });
+
+  // zm-api has no Event Server, so a v3 profile runs in direct mode whatever
+  // was stored. Push registration, the badge sync and the settings page all
+  // read the stored mode, so it is corrected there, not per reader.
+  it('stores direct mode for a zm-api profile that still has the Event Server default', () => {
+    useNotificationStore.getState().updateProfileSettings('profile-1', { enabled: true, notificationMode: 'es' });
+
+    renderHook(() =>
+      useNotificationAutoConnect(makeParams({
+        currentProfile: { ...defaultProfile, backend: 'zmapi-v3' } as typeof defaultProfile,
+      })),
+    );
+
+    expect(useNotificationStore.getState().getProfileSettings('profile-1').notificationMode).toBe('direct');
+  });
+
+  it('leaves the stored mode of a legacy profile alone', () => {
+    useNotificationStore.getState().updateProfileSettings('profile-1', { enabled: true, notificationMode: 'es' });
+
+    renderHook(() =>
+      useNotificationAutoConnect(makeParams({
+        currentProfile: { ...defaultProfile, backend: 'legacy' } as typeof defaultProfile,
+      })),
+    );
+
+    expect(useNotificationStore.getState().getProfileSettings('profile-1').notificationMode).toBe('es');
+  });
 });

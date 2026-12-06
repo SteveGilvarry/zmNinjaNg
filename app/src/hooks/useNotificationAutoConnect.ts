@@ -72,6 +72,15 @@ export function useNotificationAutoConnect({
     }
   }, [settings?.enabled]);
 
+  // zm-api ships no Event Server, so a v3 profile is always in direct mode.
+  // Push registration, the badge sync and the settings page read the stored
+  // mode, so correct it in the store instead of at each reader.
+  useEffect(() => {
+    if (!currentProfile?.id || currentProfile.backend !== 'zmapi-v3' || !settings) return;
+    if (settings.notificationMode === 'direct') return;
+    useNotificationStore.getState().updateProfileSettings(currentProfile.id, { notificationMode: 'direct' });
+  }, [currentProfile?.id, currentProfile?.backend, settings]);
+
   // Reset auto-connect flag when notification mode changes
   useEffect(() => {
     hasAttemptedAutoConnect.current = false;

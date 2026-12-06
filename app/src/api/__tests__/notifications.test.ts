@@ -202,3 +202,64 @@ describe('registerToken fails diagnosably on a response that is not a registrati
     });
   }
 });
+
+/**
+ * zm-api serves ZoneMinder's push registrations at /api/v3/notifications as
+ * flat JSON. A v3 client sent the CakePHP form to /notifications.json, which
+ * zm-api does not route, so a v3 profile could never register for push.
+ */
+describe('notifications on a zm-api (v3) client', () => {
+  const row = {
+    id: 7, user_id: 1, token: 'fcm-token-abc', platform: 'ios', monitor_list: '1,2', interval: 60,
+    push_state: 'enabled', app_version: '2.10.0', badge_count: 0, last_notified_at: null,
+    created_on: '2026-12-06T00:00:00Z', updated_on: '2026-12-06T00:00:00Z',
+  };
+  const v3 = () => {
+    const calls = {
+      get: vi.fn().mockResolvedValue({ data: [] }),
+      post: vi.fn().mockResolvedValue({ data: row }),
+      patch: vi.fn().mockResolvedValue({ data: { ...row, badge_count: 3 } }),
+      delete: vi.fn().mockResolvedValue({ data: null }),
+    };
+    return { client: { backend: 'zmapi-v3', ...calls } as unknown as ApiClient, ...calls };
+  };
+
+  it('registers a token as JSON and returns the row in the app\'s shape', async () => {
+    const { client, post } = v3();
+
+    const result = await registerToken(client, {
+      token: 'fcm-token-abc', platform: 'ios', monitorList: '1,2', interval: 60,
+      pushState: 'enabled', appVersion: '2.10.0', profile: 'Home',
+    });
+
+    expect(post.mock.calls[0]).toEqual(['/api/v3/notifications', {
+      token: 'fcm-token-abc', platform: 'ios', monitor_list: '1,2', interval: 60,
+      push_state: 'enabled', app_version: '2.10.0', profile: 'Home',
+    }]);
+    expect(result).toMatchObject({ Id: 7, Token: 'fcm-token-abc', Platform: 'ios', MonitorList: '1,2', PushState: 'enabled' });
+  });
+
+  it('updates only the fields given', async () => {
+    const { client, patch } = v3();
+
+    const result = await updateNotification(client, 7, { badgeCount: 3 });
+
+    expect(patch.mock.calls[0]).toEqual(['/api/v3/notifications/7', { badge_count: 3 }]);
+    expect(result.BadgeCount).toBe(3);
+  });
+
+  it('deletes a registration', async () => {
+    const { client, delete: del } = v3();
+
+    await deleteNotification(client, 7);
+
+    expect(del.mock.calls[0][0]).toBe('/api/v3/notifications/7');
+  });
+
+  it('checks support against the v3 route', async () => {
+    const { client, get } = v3();
+
+    await expect(checkNotificationsApiSupport(client)).resolves.toBe(true);
+    expect(get.mock.calls[0][0]).toBe('/api/v3/notifications');
+  });
+});

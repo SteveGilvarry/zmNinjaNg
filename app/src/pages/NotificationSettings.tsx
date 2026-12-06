@@ -523,6 +523,7 @@ export default function NotificationSettings() {
           <NotificationModeSection
             settings={settings}
             directModeAvailable={directModeAvailable}
+            eventServerAvailable={!isV3Backend}
             profileId={currentProfile.id}
             onModeChange={handleModeChange}
             onUpdateSettings={updateProfileSettings}

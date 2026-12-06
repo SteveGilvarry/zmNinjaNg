@@ -4,12 +4,16 @@
  * Manages FCM push token registration via ZoneMinder's Notifications REST API.
  * Used in Direct ZM notification mode (no Event Server websocket needed).
  * See ZoneMinder PR #4685 for server-side implementation.
+ *
+ * A zm-api (v3) client goes to api/v3/notifications.ts, which serves the same
+ * registrations as JSON.
  */
 
 import type { ApiClient } from './client';
 import { log, LogLevel } from '../lib/logger';
 import { validateApiResponse } from '../lib/zm/api-validator';
 import { ZMNotificationResponseSchema } from './types';
+import * as v3 from './v3/notifications';
 
 export interface ZMNotification {
   Id: number;
@@ -53,6 +57,7 @@ export async function registerToken(
     platform: params.platform,
     profile: params.profile,
   });
+  if (client.backend === 'zmapi-v3') return v3.registerToken(client, params);
 
   const formData = new URLSearchParams();
   formData.append('Notification[Token]', params.token);
@@ -85,6 +90,7 @@ export async function updateNotification(
   }>
 ): Promise<ZMNotification> {
   log.api('Updating notification via ZM API', LogLevel.INFO, { id });
+  if (client.backend === 'zmapi-v3') return v3.updateNotification(client, id, params);
 
   const formData = new URLSearchParams();
   if (params.monitorList !== undefined) formData.append('Notification[MonitorList]', params.monitorList);
@@ -104,6 +110,7 @@ export async function updateNotification(
  */
 export async function deleteNotification(client: ApiClient, id: number): Promise<void> {
   log.api('Deleting notification via ZM API', LogLevel.INFO, { id });
+  if (client.backend === 'zmapi-v3') return v3.deleteNotification(client, id);
 
   await client.delete(`/notifications/${id}.json`);
 }
@@ -113,6 +120,7 @@ export async function deleteNotification(client: ApiClient, id: number): Promise
  * Returns true on 200 (even if empty list), false on 404.
  */
 export async function checkNotificationsApiSupport(client: ApiClient): Promise<boolean> {
+  if (client.backend === 'zmapi-v3') return v3.checkNotificationsApiSupport(client);
   try {
     await client.get('/notifications.json');
     return true;
